@@ -22,7 +22,7 @@ func DefaultValidationConfig() ValidationConfig {
 		MaxRequestSize: 1024 * 1024, // 1MB
 		AllowedMethods: []string{"GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"},
 		BlockedUserAgents: []string{
-			"curl", "wget", "python-requests", "bot", "crawler", "spider",
+			"python-requests", "bot", "crawler", "spider", "scanner", "exploit",
 		},
 		RequiredHeaders: []string{"User-Agent"},
 	}
