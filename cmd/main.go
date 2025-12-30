@@ -60,6 +60,7 @@ func main() {
 
 	// Initialize services
 	authService := service.NewAuthService(userRepo, cacheService, tokenService)
+	// userService := service.NewUserService(userRepo, cacheService, authService) // TODO: Use when implementing user handlers
 
 	// Initialize handlers
 	authHandler := handler.NewAuthHandler(authService)
