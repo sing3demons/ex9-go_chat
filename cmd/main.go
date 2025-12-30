@@ -122,11 +122,11 @@ func main() {
 	// Security headers middleware (must be first)
 	r.Use(middleware.APISecurityHeaders())
 
-	// Input validation middleware
+	// Input validation middleware (with WebSocket exception)
 	r.Use(middleware.InputValidation())
 	r.Use(middleware.ContentTypeValidation())
 
-	// Host validation (configure allowed hosts)
+	// Host validation (configure allowed hosts) - with WebSocket exception
 	allowedHosts := []string{"localhost", "127.0.0.1", "localhost:8080", "127.0.0.1:8080", cfg.Server.Host}
 	if len(allowedHosts) > 0 {
 		r.Use(middleware.HostValidation(allowedHosts))

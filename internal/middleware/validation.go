@@ -40,6 +40,12 @@ func InputValidationWithConfig(config ValidationConfig) gin.HandlerFunc {
 	xssPattern := regexp.MustCompile(`(?i)(<script|javascript:|vbscript:|onload=|onerror=|onclick=|<iframe|<object|<embed)`)
 	
 	return func(c *gin.Context) {
+		// Skip input validation for WebSocket endpoints
+		if strings.HasPrefix(c.Request.URL.Path, "/ws/") {
+			c.Next()
+			return
+		}
+		
 		// Check request size
 		if c.Request.ContentLength > config.MaxRequestSize {
 			c.JSON(http.StatusRequestEntityTooLarge, gin.H{
@@ -157,6 +163,12 @@ func ContentTypeValidation() gin.HandlerFunc {
 // HostValidation validates the Host header to prevent host header injection
 func HostValidation(allowedHosts []string) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// Skip host validation for WebSocket endpoints
+		if strings.HasPrefix(c.Request.URL.Path, "/ws/") {
+			c.Next()
+			return
+		}
+		
 		host := c.Request.Host // Use c.Request.Host instead of c.GetHeader("Host")
 		
 		if host == "" {

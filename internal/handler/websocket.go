@@ -68,9 +68,8 @@ func (h *WebSocketHandler) HandleWebSocket(c *gin.Context) {
 	conn, err := websocket.UpgradeConnection(c.Writer, c.Request)
 	if err != nil {
 		log.Printf("WebSocket upgrade failed: %v", err)
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "Failed to upgrade connection",
-		})
+		// Don't try to send JSON response after WebSocket upgrade attempt
+		// The connection has already been hijacked
 		return
 	}
 
