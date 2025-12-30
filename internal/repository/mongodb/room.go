@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"chat-backend/internal/domain"
+	"chat-backend/internal/repository"
 
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
@@ -17,40 +18,83 @@ type RoomRepository struct {
 	collection *mongo.Collection
 }
 
-func NewRoomRepository(db *Database) *RoomRepository {
+func NewRoomRepository(db *Database) repository.RoomRepository {
 	return &RoomRepository{
 		collection: db.GetCollection("rooms"),
 	}
 }
 
-func (r *RoomRepository) Create(room *domain.Room) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (r *RoomRepository) Create(ctx context.Context, room *domain.Room) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	// Set ID if not provided
+	// Generate ID if not provided
 	if room.ID == "" {
 		room.ID = primitive.NewObjectID().Hex()
 	}
 
-	result, err := r.collection.InsertOne(ctx, room)
+	// Convert string ID to ObjectID for MongoDB
+	objectID, err := primitive.ObjectIDFromHex(room.ID)
 	if err != nil {
-		return fmt.Errorf("failed to create room: %w", err)
+		return fmt.Errorf("invalid ID format: %w", err)
 	}
 
-	// Update room ID if it was generated
-	if insertedID, ok := result.InsertedID.(primitive.ObjectID); ok {
-		room.ID = insertedID.Hex()
+	// Convert string IDs to ObjectIDs for participants
+	var participants []bson.M
+	for _, p := range room.Participants {
+		userObjectID, err := primitive.ObjectIDFromHex(p.UserID)
+		if err != nil {
+			return fmt.Errorf("invalid participant user ID format: %w", err)
+		}
+		roomObjectID, err := primitive.ObjectIDFromHex(p.RoomID)
+		if err != nil {
+			return fmt.Errorf("invalid participant room ID format: %w", err)
+		}
+
+		participants = append(participants, bson.M{
+			"user_id":   userObjectID,
+			"room_id":   roomObjectID,
+			"role":      p.Role,
+			"joined_at": p.JoinedAt,
+		})
+	}
+
+	// Convert CreatedBy to ObjectID
+	createdByObjectID, err := primitive.ObjectIDFromHex(room.CreatedBy)
+	if err != nil {
+		return fmt.Errorf("invalid created_by ID format: %w", err)
+	}
+
+	// Create MongoDB document
+	doc := bson.M{
+		"_id":          objectID,
+		"name":         room.Name,
+		"description":  room.Description,
+		"created_by":   createdByObjectID,
+		"created_at":   room.CreatedAt,
+		"is_muted":     room.IsMuted,
+		"participants": participants,
+	}
+
+	_, err = r.collection.InsertOne(ctx, doc)
+	if err != nil {
+		return fmt.Errorf("failed to create room: %w", err)
 	}
 
 	return nil
 }
 
-func (r *RoomRepository) GetByID(id primitive.ObjectID) (*domain.Room, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (r *RoomRepository) GetByID(ctx context.Context, id string) (*domain.Room, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	var room domain.Room
-	err := r.collection.FindOne(ctx, bson.M{"_id": id}).Decode(&room)
+	objectID, err := primitive.ObjectIDFromHex(id)
+	if err != nil {
+		return nil, fmt.Errorf("invalid ID format: %w", err)
+	}
+
+	var result bson.M
+	err = r.collection.FindOne(ctx, bson.M{"_id": objectID}).Decode(&result)
 	if err != nil {
 		if err == mongo.ErrNoDocuments {
 			return nil, fmt.Errorf("room not found")
@@ -58,16 +102,46 @@ func (r *RoomRepository) GetByID(id primitive.ObjectID) (*domain.Room, error) {
 		return nil, fmt.Errorf("failed to get room by ID: %w", err)
 	}
 
-	return &room, nil
+	// Convert MongoDB document to domain Room
+	room := &domain.Room{
+		ID:          result["_id"].(primitive.ObjectID).Hex(),
+		Name:        result["name"].(string),
+		Description: result["description"].(string),
+		CreatedBy:   result["created_by"].(primitive.ObjectID).Hex(),
+		CreatedAt:   result["created_at"].(primitive.DateTime).Time(),
+		IsMuted:     result["is_muted"].(bool),
+	}
+
+	// Convert participants
+	if participantsData, ok := result["participants"].(primitive.A); ok {
+		for _, p := range participantsData {
+			if participantMap, ok := p.(bson.M); ok {
+				participant := domain.RoomParticipant{
+					UserID:   participantMap["user_id"].(primitive.ObjectID).Hex(),
+					RoomID:   participantMap["room_id"].(primitive.ObjectID).Hex(),
+					Role:     participantMap["role"].(string),
+					JoinedAt: participantMap["joined_at"].(primitive.DateTime).Time(),
+				}
+				room.Participants = append(room.Participants, participant)
+			}
+		}
+	}
+
+	return room, nil
 }
 
-func (r *RoomRepository) GetByUserID(userID primitive.ObjectID) ([]*domain.Room, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (r *RoomRepository) GetByUserID(ctx context.Context, userID string) ([]*domain.Room, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+
+	userObjectID, err := primitive.ObjectIDFromHex(userID)
+	if err != nil {
+		return nil, fmt.Errorf("invalid user ID format: %w", err)
+	}
 
 	// Find rooms where user is a participant
 	filter := bson.M{
-		"participants.user_id": userID,
+		"participants.user_id": userObjectID,
 	}
 
 	// Sort by created_at descending
@@ -81,11 +155,37 @@ func (r *RoomRepository) GetByUserID(userID primitive.ObjectID) ([]*domain.Room,
 
 	var rooms []*domain.Room
 	for cursor.Next(ctx) {
-		var room domain.Room
-		if err := cursor.Decode(&room); err != nil {
+		var result bson.M
+		if err := cursor.Decode(&result); err != nil {
 			return nil, fmt.Errorf("failed to decode room: %w", err)
 		}
-		rooms = append(rooms, &room)
+
+		// Convert MongoDB document to domain Room
+		room := &domain.Room{
+			ID:          result["_id"].(primitive.ObjectID).Hex(),
+			Name:        result["name"].(string),
+			Description: result["description"].(string),
+			CreatedBy:   result["created_by"].(primitive.ObjectID).Hex(),
+			CreatedAt:   result["created_at"].(primitive.DateTime).Time(),
+			IsMuted:     result["is_muted"].(bool),
+		}
+
+		// Convert participants
+		if participantsData, ok := result["participants"].(primitive.A); ok {
+			for _, p := range participantsData {
+				if participantMap, ok := p.(bson.M); ok {
+					participant := domain.RoomParticipant{
+						UserID:   participantMap["user_id"].(primitive.ObjectID).Hex(),
+						RoomID:   participantMap["room_id"].(primitive.ObjectID).Hex(),
+						Role:     participantMap["role"].(string),
+						JoinedAt: participantMap["joined_at"].(primitive.DateTime).Time(),
+					}
+					room.Participants = append(room.Participants, participant)
+				}
+			}
+		}
+
+		rooms = append(rooms, room)
 	}
 
 	if err := cursor.Err(); err != nil {
@@ -95,17 +195,42 @@ func (r *RoomRepository) GetByUserID(userID primitive.ObjectID) ([]*domain.Room,
 	return rooms, nil
 }
 
-func (r *RoomRepository) Update(room *domain.Room) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (r *RoomRepository) Update(ctx context.Context, room *domain.Room) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	filter := bson.M{"_id": room.ID}
+	objectID, err := primitive.ObjectIDFromHex(room.ID)
+	if err != nil {
+		return fmt.Errorf("invalid ID format: %w", err)
+	}
+
+	// Convert participants to MongoDB format
+	var participants []bson.M
+	for _, p := range room.Participants {
+		userObjectID, err := primitive.ObjectIDFromHex(p.UserID)
+		if err != nil {
+			return fmt.Errorf("invalid participant user ID format: %w", err)
+		}
+		roomObjectID, err := primitive.ObjectIDFromHex(p.RoomID)
+		if err != nil {
+			return fmt.Errorf("invalid participant room ID format: %w", err)
+		}
+
+		participants = append(participants, bson.M{
+			"user_id":   userObjectID,
+			"room_id":   roomObjectID,
+			"role":      p.Role,
+			"joined_at": p.JoinedAt,
+		})
+	}
+
+	filter := bson.M{"_id": objectID}
 	update := bson.M{
 		"$set": bson.M{
 			"name":         room.Name,
 			"description":  room.Description,
 			"is_muted":     room.IsMuted,
-			"participants": room.Participants,
+			"participants": participants,
 		},
 	}
 
@@ -121,21 +246,52 @@ func (r *RoomRepository) Update(room *domain.Room) error {
 	return nil
 }
 
-func (r *RoomRepository) AddParticipant(roomID, userID string, role string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (r *RoomRepository) Delete(ctx context.Context, id string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+
+	objectID, err := primitive.ObjectIDFromHex(id)
+	if err != nil {
+		return fmt.Errorf("invalid ID format: %w", err)
+	}
+
+	result, err := r.collection.DeleteOne(ctx, bson.M{"_id": objectID})
+	if err != nil {
+		return fmt.Errorf("failed to delete room: %w", err)
+	}
+
+	if result.DeletedCount == 0 {
+		return fmt.Errorf("room not found")
+	}
+
+	return nil
+}
+
+func (r *RoomRepository) AddParticipant(ctx context.Context, roomID, userID string, role string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	roomObjectID, err := primitive.ObjectIDFromHex(roomID)
+	if err != nil {
+		return fmt.Errorf("invalid room ID format: %w", err)
+	}
+
+	userObjectID, err := primitive.ObjectIDFromHex(userID)
+	if err != nil {
+		return fmt.Errorf("invalid user ID format: %w", err)
+	}
 
 	// Check if user is already a participant
 	filter := bson.M{
-		"_id":                  roomID,
-		"participants.user_id": bson.M{"$ne": userID},
+		"_id":                  roomObjectID,
+		"participants.user_id": bson.M{"$ne": userObjectID},
 	}
 
-	participant := domain.RoomParticipant{
-		UserID:   userID,
-		RoomID:   roomID,
-		Role:     role,
-		JoinedAt: time.Now(),
+	participant := bson.M{
+		"user_id":   userObjectID,
+		"room_id":   roomObjectID,
+		"role":      role,
+		"joined_at": time.Now(),
 	}
 
 	update := bson.M{
@@ -156,14 +312,24 @@ func (r *RoomRepository) AddParticipant(roomID, userID string, role string) erro
 	return nil
 }
 
-func (r *RoomRepository) RemoveParticipant(roomID, userID primitive.ObjectID) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (r *RoomRepository) RemoveParticipant(ctx context.Context, roomID, userID string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	filter := bson.M{"_id": roomID}
+	roomObjectID, err := primitive.ObjectIDFromHex(roomID)
+	if err != nil {
+		return fmt.Errorf("invalid room ID format: %w", err)
+	}
+
+	userObjectID, err := primitive.ObjectIDFromHex(userID)
+	if err != nil {
+		return fmt.Errorf("invalid user ID format: %w", err)
+	}
+
+	filter := bson.M{"_id": roomObjectID}
 	update := bson.M{
 		"$pull": bson.M{
-			"participants": bson.M{"user_id": userID},
+			"participants": bson.M{"user_id": userObjectID},
 		},
 	}
 
@@ -177,59 +343,4 @@ func (r *RoomRepository) RemoveParticipant(roomID, userID primitive.ObjectID) er
 	}
 
 	return nil
-}
-
-func (r *RoomRepository) SetMuteStatus(roomID primitive.ObjectID, isMuted bool) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	filter := bson.M{"_id": roomID}
-	update := bson.M{
-		"$set": bson.M{
-			"is_muted": isMuted,
-		},
-	}
-
-	result, err := r.collection.UpdateOne(ctx, filter, update)
-	if err != nil {
-		return fmt.Errorf("failed to set room mute status: %w", err)
-	}
-
-	if result.MatchedCount == 0 {
-		return fmt.Errorf("room not found")
-	}
-
-	return nil
-}
-
-func (r *RoomRepository) GetPublicRooms(limit int) ([]*domain.Room, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	// For now, return all rooms sorted by creation date
-	// In the future, you might want to add a "public" field to rooms
-	opts := options.Find().
-		SetSort(bson.D{{Key: "created_at", Value: -1}}).
-		SetLimit(int64(limit))
-
-	cursor, err := r.collection.Find(ctx, bson.M{}, opts)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get public rooms: %w", err)
-	}
-	defer cursor.Close(ctx)
-
-	var rooms []*domain.Room
-	for cursor.Next(ctx) {
-		var room domain.Room
-		if err := cursor.Decode(&room); err != nil {
-			return nil, fmt.Errorf("failed to decode room: %w", err)
-		}
-		rooms = append(rooms, &room)
-	}
-
-	if err := cursor.Err(); err != nil {
-		return nil, fmt.Errorf("cursor error: %w", err)
-	}
-
-	return rooms, nil
 }

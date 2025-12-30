@@ -14,21 +14,21 @@ import (
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
-type messageRepository struct {
+type MessageRepository struct {
 	collection *mongo.Collection
 }
 
 func NewMessageRepository(db *Database) repository.MessageRepository {
-	return &messageRepository{
+	return &MessageRepository{
 		collection: db.GetCollection("messages"),
 	}
 }
 
-func (r *messageRepository) Create(ctx context.Context, message *domain.Message) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (r *MessageRepository) Create(ctx context.Context, message *domain.Message) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	// Set ID if not provided
+	// Generate ID if not provided
 	if message.ID == "" {
 		message.ID = primitive.NewObjectID().Hex()
 	}
@@ -38,24 +38,88 @@ func (r *messageRepository) Create(ctx context.Context, message *domain.Message)
 		message.Timestamp = time.Now()
 	}
 
-	result, err := r.collection.InsertOne(ctx, message)
+	// Convert string IDs to ObjectIDs for MongoDB
+	objectID, err := primitive.ObjectIDFromHex(message.ID)
 	if err != nil {
-		return fmt.Errorf("failed to create message: %w", err)
+		return fmt.Errorf("invalid ID format: %w", err)
 	}
 
-	// Update message ID if it was generated
-	if insertedID, ok := result.InsertedID.(primitive.ObjectID); ok {
-		message.ID = insertedID.Hex()
+	var senderObjectID primitive.ObjectID
+	if message.SenderID != "" {
+		senderObjectID, err = primitive.ObjectIDFromHex(message.SenderID)
+		if err != nil {
+			return fmt.Errorf("invalid sender ID format: %w", err)
+		}
+	}
+
+	roomObjectID, err := primitive.ObjectIDFromHex(message.RoomID)
+	if err != nil {
+		return fmt.Errorf("invalid room ID format: %w", err)
+	}
+
+	// Create MongoDB document
+	doc := bson.M{
+		"_id":       objectID,
+		"content":   message.Content,
+		"sender_id": senderObjectID,
+		"room_id":   roomObjectID,
+		"timestamp": message.Timestamp,
+		"type":      message.Type,
+	}
+
+	_, err = r.collection.InsertOne(ctx, doc)
+	if err != nil {
+		return fmt.Errorf("failed to create message: %w", err)
 	}
 
 	return nil
 }
 
-func (r *messageRepository) GetByRoomID(ctx context.Context, roomID string, limit, offset int) ([]*domain.Message, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (r *MessageRepository) GetByID(ctx context.Context, id string) (*domain.Message, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	filter := bson.M{"room_id": roomID}
+	objectID, err := primitive.ObjectIDFromHex(id)
+	if err != nil {
+		return nil, fmt.Errorf("invalid ID format: %w", err)
+	}
+
+	var result bson.M
+	err = r.collection.FindOne(ctx, bson.M{"_id": objectID}).Decode(&result)
+	if err != nil {
+		if err == mongo.ErrNoDocuments {
+			return nil, fmt.Errorf("message not found")
+		}
+		return nil, fmt.Errorf("failed to get message by ID: %w", err)
+	}
+
+	// Convert MongoDB document to domain Message
+	message := &domain.Message{
+		ID:        result["_id"].(primitive.ObjectID).Hex(),
+		Content:   result["content"].(string),
+		RoomID:    result["room_id"].(primitive.ObjectID).Hex(),
+		Timestamp: result["timestamp"].(primitive.DateTime).Time(),
+		Type:      result["type"].(string),
+	}
+
+	// Handle sender ID (might be empty for system messages)
+	if senderID, ok := result["sender_id"].(primitive.ObjectID); ok && !senderID.IsZero() {
+		message.SenderID = senderID.Hex()
+	}
+
+	return message, nil
+}
+
+func (r *MessageRepository) GetByRoomID(ctx context.Context, roomID string, limit, offset int) ([]*domain.Message, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	roomObjectID, err := primitive.ObjectIDFromHex(roomID)
+	if err != nil {
+		return nil, fmt.Errorf("invalid room ID format: %w", err)
+	}
+
+	filter := bson.M{"room_id": roomObjectID}
 
 	// Sort by timestamp descending (newest first), then reverse for chronological order
 	opts := options.Find().
@@ -71,11 +135,26 @@ func (r *messageRepository) GetByRoomID(ctx context.Context, roomID string, limi
 
 	var messages []*domain.Message
 	for cursor.Next(ctx) {
-		var message domain.Message
-		if err := cursor.Decode(&message); err != nil {
+		var result bson.M
+		if err := cursor.Decode(&result); err != nil {
 			return nil, fmt.Errorf("failed to decode message: %w", err)
 		}
-		messages = append(messages, &message)
+
+		// Convert MongoDB document to domain Message
+		message := &domain.Message{
+			ID:        result["_id"].(primitive.ObjectID).Hex(),
+			Content:   result["content"].(string),
+			RoomID:    result["room_id"].(primitive.ObjectID).Hex(),
+			Timestamp: result["timestamp"].(primitive.DateTime).Time(),
+			Type:      result["type"].(string),
+		}
+
+		// Handle sender ID (might be empty for system messages)
+		if senderID, ok := result["sender_id"].(primitive.ObjectID); ok && !senderID.IsZero() {
+			message.SenderID = senderID.Hex()
+		}
+
+		messages = append(messages, message)
 	}
 
 	if err := cursor.Err(); err != nil {
@@ -90,11 +169,16 @@ func (r *messageRepository) GetByRoomID(ctx context.Context, roomID string, limi
 	return messages, nil
 }
 
-func (r *messageRepository) GetRecentByRoomID(ctx context.Context, roomID string, limit int) ([]*domain.Message, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (r *MessageRepository) GetRecentByRoomID(ctx context.Context, roomID string, limit int) ([]*domain.Message, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	filter := bson.M{"room_id": roomID}
+	roomObjectID, err := primitive.ObjectIDFromHex(roomID)
+	if err != nil {
+		return nil, fmt.Errorf("invalid room ID format: %w", err)
+	}
+
+	filter := bson.M{"room_id": roomObjectID}
 
 	// Sort by timestamp descending to get most recent messages
 	opts := options.Find().
@@ -109,11 +193,26 @@ func (r *messageRepository) GetRecentByRoomID(ctx context.Context, roomID string
 
 	var messages []*domain.Message
 	for cursor.Next(ctx) {
-		var message domain.Message
-		if err := cursor.Decode(&message); err != nil {
+		var result bson.M
+		if err := cursor.Decode(&result); err != nil {
 			return nil, fmt.Errorf("failed to decode message: %w", err)
 		}
-		messages = append(messages, &message)
+
+		// Convert MongoDB document to domain Message
+		message := &domain.Message{
+			ID:        result["_id"].(primitive.ObjectID).Hex(),
+			Content:   result["content"].(string),
+			RoomID:    result["room_id"].(primitive.ObjectID).Hex(),
+			Timestamp: result["timestamp"].(primitive.DateTime).Time(),
+			Type:      result["type"].(string),
+		}
+
+		// Handle sender ID (might be empty for system messages)
+		if senderID, ok := result["sender_id"].(primitive.ObjectID); ok && !senderID.IsZero() {
+			message.SenderID = senderID.Hex()
+		}
+
+		messages = append(messages, message)
 	}
 
 	if err := cursor.Err(); err != nil {
@@ -128,74 +227,36 @@ func (r *messageRepository) GetRecentByRoomID(ctx context.Context, roomID string
 	return messages, nil
 }
 
-func (r *messageRepository) GetByID(ctx context.Context, id string) (*domain.Message, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (r *MessageRepository) Update(ctx context.Context, message *domain.Message) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	var message domain.Message
-	err := r.collection.FindOne(ctx, bson.M{"_id": id}).Decode(&message)
+	objectID, err := primitive.ObjectIDFromHex(message.ID)
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
-			return nil, fmt.Errorf("message not found")
+		return fmt.Errorf("invalid ID format: %w", err)
+	}
+
+	var senderObjectID primitive.ObjectID
+	if message.SenderID != "" {
+		senderObjectID, err = primitive.ObjectIDFromHex(message.SenderID)
+		if err != nil {
+			return fmt.Errorf("invalid sender ID format: %w", err)
 		}
-		return nil, fmt.Errorf("failed to get message by ID: %w", err)
 	}
 
-	return &message, nil
-}
-
-func (r *messageRepository) CountByRoomID(roomID string) (int64, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	filter := bson.M{"room_id": roomID}
-	count, err := r.collection.CountDocuments(ctx, filter)
+	roomObjectID, err := primitive.ObjectIDFromHex(message.RoomID)
 	if err != nil {
-		return 0, fmt.Errorf("failed to count messages: %w", err)
+		return fmt.Errorf("invalid room ID format: %w", err)
 	}
 
-	return count, nil
-}
-
-func (r *messageRepository) DeleteByID(ctx context.Context, id string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	result, err := r.collection.DeleteOne(ctx, bson.M{"_id": id})
-	if err != nil {
-		return fmt.Errorf("failed to delete message: %w", err)
-	}
-
-	if result.DeletedCount == 0 {
-		return fmt.Errorf("message not found")
-	}
-
-	return nil
-}
-
-func (r *messageRepository) DeleteByRoomID(ctx context.Context, roomID string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	filter := bson.M{"room_id": roomID}
-	_, err := r.collection.DeleteMany(ctx, filter)
-	if err != nil {
-		return fmt.Errorf("failed to delete messages by room ID: %w", err)
-	}
-
-	return nil
-}
-func (r *messageRepository) Update(ctx context.Context, message *domain.Message) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	filter := bson.M{"_id": message.ID}
+	filter := bson.M{"_id": objectID}
 	update := bson.M{
 		"$set": bson.M{
-			"room_id":   message.RoomID,
-			"sender_id": message.SenderID,
 			"content":   message.Content,
+			"sender_id": senderObjectID,
+			"room_id":   roomObjectID,
 			"timestamp": message.Timestamp,
+			"type":      message.Type,
 		},
 	}
 
@@ -210,11 +271,17 @@ func (r *messageRepository) Update(ctx context.Context, message *domain.Message)
 
 	return nil
 }
-func (r *messageRepository) Delete(ctx context.Context, id string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+
+func (r *MessageRepository) Delete(ctx context.Context, id string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	result, err := r.collection.DeleteOne(ctx, bson.M{"_id": id})
+	objectID, err := primitive.ObjectIDFromHex(id)
+	if err != nil {
+		return fmt.Errorf("invalid ID format: %w", err)
+	}
+
+	result, err := r.collection.DeleteOne(ctx, bson.M{"_id": objectID})
 	if err != nil {
 		return fmt.Errorf("failed to delete message: %w", err)
 	}
