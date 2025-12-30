@@ -79,7 +79,7 @@ func main() {
 	userHandler := handler.NewUserHandler(userService)
 	roomHandler := handler.NewRoomHandler(roomService)
 	messageHandler := handler.NewMessageHandler(messageService)
-	wsHandler := handler.NewWebSocketHandler(wsHub, authService)
+	wsHandler := handler.NewWebSocketHandler(wsHub, authService, userService)
 
 	// Initialize middleware
 	authMiddleware := middleware.NewAuthMiddleware(authService)

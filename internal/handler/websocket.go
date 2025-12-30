@@ -13,12 +13,14 @@ import (
 type WebSocketHandler struct {
 	hub         *websocket.Hub
 	authService *service.AuthService
+	userService *service.UserService
 }
 
-func NewWebSocketHandler(hub *websocket.Hub, authService *service.AuthService) *WebSocketHandler {
+func NewWebSocketHandler(hub *websocket.Hub, authService *service.AuthService, userService *service.UserService) *WebSocketHandler {
 	return &WebSocketHandler{
 		hub:         hub,
 		authService: authService,
+		userService: userService,
 	}
 }
 
@@ -50,6 +52,18 @@ func (h *WebSocketHandler) HandleWebSocket(c *gin.Context) {
 		return
 	}
 
+	// Check if user is already connected (prevent multiple connections)
+	if h.hub.IsUserOnline(user.ID) {
+		log.Printf("User %s already has an active WebSocket connection", user.ID)
+		// Allow multiple connections but log it
+	}
+
+	// Update user's last seen and online status
+	err = h.userService.SetOnlineStatus(c.Request.Context(), user.ID, true)
+	if err != nil {
+		log.Printf("Failed to set user online status: %v", err)
+	}
+
 	// Upgrade HTTP connection to WebSocket
 	conn, err := websocket.UpgradeConnection(c.Writer, c.Request)
 	if err != nil {
@@ -68,6 +82,8 @@ func (h *WebSocketHandler) HandleWebSocket(c *gin.Context) {
 
 	// Start client goroutines
 	client.Run()
+
+	log.Printf("WebSocket connection established for user %s (%s)", user.Username, user.ID)
 }
 
 // GetOnlineUsers returns currently online users

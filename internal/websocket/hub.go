@@ -2,10 +2,12 @@ package websocket
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"sync"
 	"time"
 
+	"chat-backend/internal/domain"
 	"chat-backend/internal/service"
 )
 
@@ -34,6 +36,9 @@ type Hub struct {
 	roomService    *service.RoomService
 	userService    *service.UserService
 
+	// Typing indicators with timeout management
+	typingIndicators map[string]map[string]*time.Timer // roomID -> userID -> timer
+
 	// Mutex for thread-safe operations
 	mutex sync.RWMutex
 
@@ -47,17 +52,18 @@ func NewHub(messageService *service.MessageService, roomService *service.RoomSer
 	ctx, cancel := context.WithCancel(context.Background())
 
 	return &Hub{
-		clients:        make(map[*Client]bool),
-		userClients:    make(map[string][]*Client),
-		roomClients:    make(map[string]map[*Client]bool),
-		register:       make(chan *Client),
-		unregister:     make(chan *Client),
-		broadcast:      make(chan *Message),
-		messageService: messageService,
-		roomService:    roomService,
-		userService:    userService,
-		ctx:            ctx,
-		cancel:         cancel,
+		clients:          make(map[*Client]bool),
+		userClients:      make(map[string][]*Client),
+		roomClients:      make(map[string]map[*Client]bool),
+		register:         make(chan *Client),
+		unregister:       make(chan *Client),
+		broadcast:        make(chan *Message),
+		messageService:   messageService,
+		roomService:      roomService,
+		userService:      userService,
+		typingIndicators: make(map[string]map[string]*time.Timer),
+		ctx:              ctx,
+		cancel:           cancel,
 	}
 }
 
@@ -90,19 +96,36 @@ func (h *Hub) registerClient(client *Client) {
 	h.mutex.Lock()
 	defer h.mutex.Unlock()
 
+	userID := client.GetUserID()
+	wasOffline := len(h.userClients[userID]) == 0
+
 	// Add to clients map
 	h.clients[client] = true
 
 	// Add to user clients map
-	userID := client.GetUserID()
 	h.userClients[userID] = append(h.userClients[userID], client)
 
-	// Set user online status
-	go func() {
-		if err := h.userService.SetOnlineStatus(context.Background(), userID, true); err != nil {
-			log.Printf("Error setting user online status: %v", err)
+	// Set user online status if this is their first connection
+	if wasOffline {
+		go func() {
+			if err := h.userService.SetOnlineStatus(context.Background(), userID, true); err != nil {
+				log.Printf("Error setting user online status: %v", err)
+			}
+		}()
+
+		// Broadcast user online status
+		onlineMessage := &Message{
+			Type: "user_status",
+			Data: map[string]interface{}{
+				"user_id":   userID,
+				"username":  client.GetUsername(),
+				"is_online": true,
+			},
+			UserID:    userID,
+			Timestamp: time.Now(),
 		}
-	}()
+		h.broadcast <- onlineMessage
+	}
 
 	// Send welcome message
 	welcomeMessage := &Message{
@@ -125,11 +148,45 @@ func (h *Hub) unregisterClient(client *Client) {
 	defer h.mutex.Unlock()
 
 	if _, ok := h.clients[client]; ok {
+		userID := client.GetUserID()
+
+		// Clean up typing indicators for this user
+		for roomID, roomTyping := range h.typingIndicators {
+			if timer, exists := roomTyping[userID]; exists {
+				timer.Stop()
+				delete(roomTyping, userID)
+				if len(roomTyping) == 0 {
+					delete(h.typingIndicators, roomID)
+				}
+
+				// Broadcast typing stopped for this user
+				stopTypingMessage := &Message{
+					Type: "typing_indicator",
+					Data: map[string]interface{}{
+						"user_id":   userID,
+						"username":  client.GetUsername(),
+						"is_typing": false,
+					},
+					RoomID:    roomID,
+					UserID:    userID,
+					Timestamp: time.Now(),
+				}
+				
+				// Broadcast to room participants (except the disconnected client)
+				if roomClients, exists := h.roomClients[roomID]; exists {
+					for roomClient := range roomClients {
+						if roomClient != client {
+							roomClient.SendMessage(stopTypingMessage)
+						}
+					}
+				}
+			}
+		}
+
 		// Remove from clients map
 		delete(h.clients, client)
 
 		// Remove from user clients map
-		userID := client.GetUserID()
 		userClients := h.userClients[userID]
 		for i, c := range userClients {
 			if c == client {
@@ -146,6 +203,19 @@ func (h *Hub) unregisterClient(client *Client) {
 					log.Printf("Error setting user offline status: %v", err)
 				}
 			}()
+
+			// Broadcast user offline status
+			offlineMessage := &Message{
+				Type: "user_status",
+				Data: map[string]interface{}{
+					"user_id":   userID,
+					"username":  client.GetUsername(),
+					"is_online": false,
+				},
+				UserID:    userID,
+				Timestamp: time.Now(),
+			}
+			h.broadcast <- offlineMessage
 		}
 
 		// Remove from all room clients
@@ -171,7 +241,7 @@ func (h *Hub) broadcastMessage(message *Message) {
 	defer h.mutex.RUnlock()
 
 	switch message.Type {
-	case "room_message":
+	case "room_message", "system_message":
 		// Broadcast to all clients in the room
 		if roomClients, exists := h.roomClients[message.RoomID]; exists {
 			for client := range roomClients {
@@ -190,12 +260,22 @@ func (h *Hub) broadcastMessage(message *Message) {
 		}
 
 	case "user_status":
-		// Broadcast user status to all clients
+		// Broadcast user status to all connected clients
 		for client := range h.clients {
 			client.SendMessage(message)
 		}
 
-	case "room_update":
+	case "user_joined_room", "user_left_room":
+		// Broadcast room events to room participants (except the user who joined/left)
+		if roomClients, exists := h.roomClients[message.RoomID]; exists {
+			for client := range roomClients {
+				if client.GetUserID() != message.UserID {
+					client.SendMessage(message)
+				}
+			}
+		}
+
+	case "room_update", "room_muted", "room_unmuted":
 		// Broadcast room updates to room participants
 		if roomClients, exists := h.roomClients[message.RoomID]; exists {
 			for client := range roomClients {
@@ -203,8 +283,16 @@ func (h *Hub) broadcastMessage(message *Message) {
 			}
 		}
 
+	case "user_kicked":
+		// Broadcast user kicked to room participants (except the kicked user)
+		if roomClients, exists := h.roomClients[message.RoomID]; exists {
+			for client := range roomClients {
+				client.SendMessage(message)
+			}
+		}
+
 	default:
-		log.Printf("Unknown message type: %s", message.Type)
+		log.Printf("Unknown message type for broadcasting: %s", message.Type)
 	}
 }
 
@@ -228,11 +316,39 @@ func (h *Hub) handleMessage(client *Client, message *Message) {
 	case "typing_stop":
 		h.handleTypingIndicator(ctx, client, message, false)
 
+	case "get_room_history":
+		h.handleGetRoomHistory(ctx, client, message)
+
+	case "get_online_users":
+		h.handleGetOnlineUsers(ctx, client, message)
+
+	case "get_user_rooms":
+		h.handleGetUserRooms(ctx, client, message)
+
+	case "create_room":
+		h.handleCreateRoom(ctx, client, message)
+
+	case "kick_user":
+		h.handleKickUser(ctx, client, message)
+
+	case "mute_room":
+		h.handleMuteRoom(ctx, client, message)
+
+	case "unmute_room":
+		h.handleUnmuteRoom(ctx, client, message)
+
 	case "ping":
 		h.handlePing(client, message)
 
 	default:
 		log.Printf("Unknown message type from client %s: %s", client.GetUserID(), message.Type)
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": "Unknown message type: " + message.Type,
+			},
+			Timestamp: time.Now(),
+		})
 	}
 }
 
@@ -250,33 +366,34 @@ func (h *Hub) handleJoinRoom(ctx context.Context, client *Client, message *Messa
 		return
 	}
 
-	// Check if user can join the room
+	// Use RoomService to join the room (this handles business logic)
 	userID := client.GetUserID()
+	err := h.roomService.JoinRoom(ctx, roomID, userID)
+	if err != nil {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": err.Error(),
+			},
+			Timestamp: time.Now(),
+		})
+		return
+	}
+
+	// Get updated room information
 	room, err := h.roomService.GetRoom(ctx, roomID)
 	if err != nil {
 		client.SendMessage(&Message{
 			Type: "error",
 			Data: map[string]interface{}{
-				"message": "Room not found",
+				"message": "Failed to get room information",
 			},
 			Timestamp: time.Now(),
 		})
 		return
 	}
 
-	// Check if user is a participant
-	if !room.IsParticipant(userID) {
-		client.SendMessage(&Message{
-			Type: "error",
-			Data: map[string]interface{}{
-				"message": "You are not a participant in this room",
-			},
-			Timestamp: time.Now(),
-		})
-		return
-	}
-
-	// Add client to room
+	// Add client to room in WebSocket hub
 	h.mutex.Lock()
 	if h.roomClients[roomID] == nil {
 		h.roomClients[roomID] = make(map[*Client]bool)
@@ -287,16 +404,28 @@ func (h *Hub) handleJoinRoom(ctx context.Context, client *Client, message *Messa
 	// Add room to client's subscriptions
 	client.JoinRoom(roomID)
 
-	// Send confirmation
+	// Send confirmation with room details
 	client.SendMessage(&Message{
 		Type: "room_joined",
 		Data: map[string]interface{}{
-			"room_id": roomID,
-			"message": "Successfully joined room",
+			"room_id":           roomID,
+			"room_name":         room.Name,
+			"room_description":  room.Description,
+			"participant_count": len(room.Participants),
+			"is_muted":          room.IsMuted,
+			"can_moderate":      room.CanModerate(userID),
+			"message":           "Successfully joined room",
 		},
 		RoomID:    roomID,
 		Timestamp: time.Now(),
 	})
+
+	// Send system message about user joining (through MessageService)
+	systemMessage := fmt.Sprintf("%s joined the room", client.GetUsername())
+	_, err = h.messageService.SendSystemMessage(ctx, roomID, systemMessage)
+	if err != nil {
+		log.Printf("Failed to send join system message: %v", err)
+	}
 
 	log.Printf("Client %s joined room %s", userID, roomID)
 }
@@ -308,12 +437,38 @@ func (h *Hub) handleLeaveRoom(ctx context.Context, client *Client, message *Mess
 		return
 	}
 
-	// Remove client from room
+	userID := client.GetUserID()
+
+	// Use RoomService to leave the room (this handles business logic)
+	err := h.roomService.LeaveRoom(ctx, roomID, userID)
+	if err != nil {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": err.Error(),
+			},
+			Timestamp: time.Now(),
+		})
+		return
+	}
+
+	// Remove client from room in WebSocket hub
 	h.mutex.Lock()
 	if roomClients, exists := h.roomClients[roomID]; exists {
 		delete(roomClients, client)
 		if len(roomClients) == 0 {
 			delete(h.roomClients, roomID)
+		}
+	}
+
+	// Clean up typing indicators for this user in this room
+	if roomTyping, exists := h.typingIndicators[roomID]; exists {
+		if timer, exists := roomTyping[userID]; exists {
+			timer.Stop()
+			delete(roomTyping, userID)
+			if len(roomTyping) == 0 {
+				delete(h.typingIndicators, roomID)
+			}
 		}
 	}
 	h.mutex.Unlock()
@@ -332,45 +487,127 @@ func (h *Hub) handleLeaveRoom(ctx context.Context, client *Client, message *Mess
 		Timestamp: time.Now(),
 	})
 
-	log.Printf("Client %s left room %s", client.GetUserID(), roomID)
+	// Send system message about user leaving (through MessageService)
+	systemMessage := fmt.Sprintf("%s left the room", client.GetUsername())
+	_, err = h.messageService.SendSystemMessage(ctx, roomID, systemMessage)
+	if err != nil {
+		log.Printf("Failed to send leave system message: %v", err)
+	}
+
+	log.Printf("Client %s left room %s", userID, roomID)
 }
 
 // handleSendMessage handles message sending
 func (h *Hub) handleSendMessage(ctx context.Context, client *Client, message *Message) {
 	data, ok := message.Data.(map[string]interface{})
 	if !ok {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": "Invalid message data",
+			},
+			Timestamp: time.Now(),
+		})
 		return
 	}
 
 	roomID, ok := data["room_id"].(string)
 	if !ok {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": "Room ID is required",
+			},
+			Timestamp: time.Now(),
+		})
 		return
 	}
 
 	content, ok := data["content"].(string)
 	if !ok {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": "Message content is required",
+			},
+			Timestamp: time.Now(),
+		})
 		return
 	}
 
-	// Send message through message service
-	// This would normally go through the HTTP API, but for WebSocket we'll call the service directly
-	// In a real implementation, you might want to use a message queue or event system
-	log.Printf("Message from %s in room %s: %s", client.GetUserID(), roomID, content)
+	// Validate content length
+	if len(content) == 0 {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": "Message content cannot be empty",
+			},
+			Timestamp: time.Now(),
+		})
+		return
+	}
+
+	if len(content) > 1000 {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": "Message content too long (max 1000 characters)",
+			},
+			Timestamp: time.Now(),
+		})
+		return
+	}
+
+	// Send message through message service for persistent storage
+	sendMessageData := domain.SendMessageData{
+		Content: content,
+		RoomID:  roomID,
+	}
+
+	savedMessage, err := h.messageService.SendMessage(ctx, client.GetUserID(), sendMessageData)
+	if err != nil {
+		log.Printf("Error saving message: %v", err)
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": "Failed to send message: " + err.Error(),
+			},
+			Timestamp: time.Now(),
+		})
+		return
+	}
+
+	// Get sender information for broadcasting
+	sender, err := h.userService.GetProfile(ctx, client.GetUserID())
+	if err != nil {
+		log.Printf("Error getting sender info: %v", err)
+		// Continue with basic info
+	}
 
 	// Broadcast the message to room participants
 	broadcastMessage := &Message{
 		Type: "room_message",
 		Data: map[string]interface{}{
-			"content":   content,
-			"sender_id": client.GetUserID(),
-			"username":  client.GetUsername(),
+			"id":         savedMessage.ID,
+			"content":    savedMessage.Content,
+			"sender_id":  savedMessage.SenderID,
+			"username":   client.GetUsername(),
+			"created_at": savedMessage.Timestamp,
+			"message_type": savedMessage.Type,
 		},
 		RoomID:    roomID,
 		UserID:    client.GetUserID(),
-		Timestamp: time.Now(),
+		Timestamp: savedMessage.Timestamp,
+	}
+
+	// Add sender display name if available
+	if sender != nil {
+		broadcastMessage.Data.(map[string]interface{})["display_name"] = sender.Username
 	}
 
 	h.broadcast <- broadcastMessage
+
+	log.Printf("Message sent from %s in room %s: %s", client.GetUserID(), roomID, content)
 }
 
 // handleTypingIndicator handles typing indicators
@@ -385,16 +622,73 @@ func (h *Hub) handleTypingIndicator(ctx context.Context, client *Client, message
 		return
 	}
 
-	// Broadcast typing indicator
+	userID := client.GetUserID()
+
+	// Use MessageService to broadcast typing indicator (this handles business logic)
+	err := h.messageService.BroadcastTypingIndicator(ctx, userID, roomID, isTyping)
+	if err != nil {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": err.Error(),
+			},
+			Timestamp: time.Now(),
+		})
+		return
+	}
+
+	h.mutex.Lock()
+	defer h.mutex.Unlock()
+
+	// Initialize room typing indicators if not exists
+	if h.typingIndicators[roomID] == nil {
+		h.typingIndicators[roomID] = make(map[string]*time.Timer)
+	}
+
+	// Cancel existing timer if any
+	if timer, exists := h.typingIndicators[roomID][userID]; exists {
+		timer.Stop()
+		delete(h.typingIndicators[roomID], userID)
+	}
+
+	if isTyping {
+		// Set typing indicator with 3-second timeout
+		timer := time.AfterFunc(3*time.Second, func() {
+			// Auto-stop typing after timeout
+			h.mutex.Lock()
+			if h.typingIndicators[roomID] != nil {
+				delete(h.typingIndicators[roomID], userID)
+				if len(h.typingIndicators[roomID]) == 0 {
+					delete(h.typingIndicators, roomID)
+				}
+			}
+			h.mutex.Unlock()
+
+			// Broadcast typing stopped through MessageService
+			err := h.messageService.BroadcastTypingIndicator(ctx, userID, roomID, false)
+			if err != nil {
+				log.Printf("Failed to broadcast typing stop: %v", err)
+			}
+		})
+
+		h.typingIndicators[roomID][userID] = timer
+	} else {
+		// Clean up room if no more typing indicators
+		if len(h.typingIndicators[roomID]) == 0 {
+			delete(h.typingIndicators, roomID)
+		}
+	}
+
+	// Broadcast typing indicator to WebSocket clients
 	typingMessage := &Message{
 		Type: "typing_indicator",
 		Data: map[string]interface{}{
-			"user_id":   client.GetUserID(),
+			"user_id":   userID,
 			"username":  client.GetUsername(),
 			"is_typing": isTyping,
 		},
 		RoomID:    roomID,
-		UserID:    client.GetUserID(),
+		UserID:    userID,
 		Timestamp: time.Now(),
 	}
 
@@ -470,4 +764,474 @@ func (h *Hub) RegisterClient(client *Client) {
 // UnregisterClient unregisters a client from the hub
 func (h *Hub) UnregisterClient(client *Client) {
 	h.unregister <- client
+}
+// handleGetRoomHistory handles room history requests
+func (h *Hub) handleGetRoomHistory(ctx context.Context, client *Client, message *Message) {
+	data, ok := message.Data.(map[string]interface{})
+	if !ok {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": "Invalid request data",
+			},
+			Timestamp: time.Now(),
+		})
+		return
+	}
+
+	roomID, ok := data["room_id"].(string)
+	if !ok {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": "Room ID is required",
+			},
+			Timestamp: time.Now(),
+		})
+		return
+	}
+
+	// Get limit from request, default to 50
+	limit := 50
+	if limitFloat, ok := data["limit"].(float64); ok {
+		limit = int(limitFloat)
+	}
+
+	// Check if user can access this room
+	room, err := h.roomService.GetRoom(ctx, roomID)
+	if err != nil {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": "Room not found",
+			},
+			Timestamp: time.Now(),
+		})
+		return
+	}
+
+	if !room.IsParticipant(client.GetUserID()) {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": "You are not a participant in this room",
+			},
+			Timestamp: time.Now(),
+		})
+		return
+	}
+
+	// Get room history
+	messages, err := h.messageService.GetRecentRoomMessages(ctx, roomID, limit)
+	if err != nil {
+		log.Printf("Error getting room history: %v", err)
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": "Failed to get room history",
+			},
+			Timestamp: time.Now(),
+		})
+		return
+	}
+
+	// Convert messages to response format
+	messageData := make([]map[string]interface{}, len(messages))
+	for i, msg := range messages {
+		messageData[i] = map[string]interface{}{
+			"id":           msg.ID,
+			"content":      msg.Content,
+			"sender_id":    msg.SenderID,
+			"room_id":      msg.RoomID,
+			"message_type": msg.Type,
+			"created_at":   msg.Timestamp,
+		}
+	}
+
+	// Send room history response
+	client.SendMessage(&Message{
+		Type: "room_history",
+		Data: map[string]interface{}{
+			"room_id":  roomID,
+			"messages": messageData,
+			"count":    len(messages),
+		},
+		RoomID:    roomID,
+		Timestamp: time.Now(),
+	})
+}
+
+// handleGetOnlineUsers handles online users requests
+func (h *Hub) handleGetOnlineUsers(ctx context.Context, client *Client, message *Message) {
+	onlineUsers := h.GetOnlineUsers()
+	
+	client.SendMessage(&Message{
+		Type: "online_users",
+		Data: map[string]interface{}{
+			"users": onlineUsers,
+			"count": len(onlineUsers),
+		},
+		Timestamp: time.Now(),
+	})
+}
+
+// BroadcastSystemMessage broadcasts a system message to a room
+func (h *Hub) BroadcastSystemMessage(roomID, content string) {
+	systemMessage := &Message{
+		Type: "system_message",
+		Data: map[string]interface{}{
+			"content": content,
+			"room_id": roomID,
+		},
+		RoomID:    roomID,
+		Timestamp: time.Now(),
+	}
+
+	h.broadcast <- systemMessage
+}
+
+// BroadcastUserJoined broadcasts when a user joins a room
+func (h *Hub) BroadcastUserJoined(roomID, userID, username string) {
+	joinMessage := &Message{
+		Type: "user_joined_room",
+		Data: map[string]interface{}{
+			"user_id":  userID,
+			"username": username,
+			"room_id":  roomID,
+		},
+		RoomID:    roomID,
+		UserID:    userID,
+		Timestamp: time.Now(),
+	}
+
+	h.broadcast <- joinMessage
+}
+
+// BroadcastUserLeft broadcasts when a user leaves a room
+func (h *Hub) BroadcastUserLeft(roomID, userID, username string) {
+	leftMessage := &Message{
+		Type: "user_left_room",
+		Data: map[string]interface{}{
+			"user_id":  userID,
+			"username": username,
+			"room_id":  roomID,
+		},
+		RoomID:    roomID,
+		UserID:    userID,
+		Timestamp: time.Now(),
+	}
+
+	h.broadcast <- leftMessage
+}
+
+// GetTypingUsers returns users currently typing in a room
+func (h *Hub) GetTypingUsers(roomID string) []string {
+	h.mutex.RLock()
+	defer h.mutex.RUnlock()
+
+	var typingUsers []string
+	if roomTyping, exists := h.typingIndicators[roomID]; exists {
+		for userID := range roomTyping {
+			typingUsers = append(typingUsers, userID)
+		}
+	}
+
+	return typingUsers
+}
+// handleGetUserRooms handles user rooms requests
+func (h *Hub) handleGetUserRooms(ctx context.Context, client *Client, message *Message) {
+	userID := client.GetUserID()
+	
+	rooms, err := h.roomService.GetUserRooms(ctx, userID)
+	if err != nil {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": "Failed to get user rooms",
+			},
+			Timestamp: time.Now(),
+		})
+		return
+	}
+
+	// Convert rooms to response format
+	roomData := make([]map[string]interface{}, len(rooms))
+	for i, room := range rooms {
+		roomData[i] = map[string]interface{}{
+			"id":               room.ID,
+			"name":             room.Name,
+			"description":      room.Description,
+			"participant_count": len(room.Participants),
+			"is_muted":         room.IsMuted,
+			"can_moderate":     room.CanModerate(userID),
+			"created_at":       room.CreatedAt,
+		}
+	}
+
+	client.SendMessage(&Message{
+		Type: "user_rooms",
+		Data: map[string]interface{}{
+			"rooms": roomData,
+			"count": len(rooms),
+		},
+		Timestamp: time.Now(),
+	})
+}
+
+// handleCreateRoom handles room creation requests
+func (h *Hub) handleCreateRoom(ctx context.Context, client *Client, message *Message) {
+	data, ok := message.Data.(map[string]interface{})
+	if !ok {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": "Invalid request data",
+			},
+			Timestamp: time.Now(),
+		})
+		return
+	}
+
+	name, ok := data["name"].(string)
+	if !ok || len(name) == 0 {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": "Room name is required",
+			},
+			Timestamp: time.Now(),
+		})
+		return
+	}
+
+	description, _ := data["description"].(string)
+
+	roomData := domain.CreateRoomData{
+		Name:        name,
+		Description: description,
+	}
+
+	room, err := h.roomService.CreateRoom(ctx, client.GetUserID(), roomData)
+	if err != nil {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": err.Error(),
+			},
+			Timestamp: time.Now(),
+		})
+		return
+	}
+
+	client.SendMessage(&Message{
+		Type: "room_created",
+		Data: map[string]interface{}{
+			"room": map[string]interface{}{
+				"id":               room.ID,
+				"name":             room.Name,
+				"description":      room.Description,
+				"participant_count": len(room.Participants),
+				"is_muted":         room.IsMuted,
+				"can_moderate":     room.CanModerate(client.GetUserID()),
+				"created_at":       room.CreatedAt,
+			},
+			"message": "Room created successfully",
+		},
+		Timestamp: time.Now(),
+	})
+}
+
+// handleKickUser handles user kick requests
+func (h *Hub) handleKickUser(ctx context.Context, client *Client, message *Message) {
+	data, ok := message.Data.(map[string]interface{})
+	if !ok {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": "Invalid request data",
+			},
+			Timestamp: time.Now(),
+		})
+		return
+	}
+
+	roomID, ok := data["room_id"].(string)
+	if !ok {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": "Room ID is required",
+			},
+			Timestamp: time.Now(),
+		})
+		return
+	}
+
+	targetUserID, ok := data["user_id"].(string)
+	if !ok {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": "User ID is required",
+			},
+			Timestamp: time.Now(),
+		})
+		return
+	}
+
+	err := h.roomService.KickUser(ctx, roomID, client.GetUserID(), targetUserID)
+	if err != nil {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": err.Error(),
+			},
+			Timestamp: time.Now(),
+		})
+		return
+	}
+
+	// Remove kicked user from WebSocket room
+	h.mutex.Lock()
+	if roomClients, exists := h.roomClients[roomID]; exists {
+		for roomClient := range roomClients {
+			if roomClient.GetUserID() == targetUserID {
+				delete(roomClients, roomClient)
+				roomClient.LeaveRoom(roomID)
+				
+				// Notify kicked user
+				roomClient.SendMessage(&Message{
+					Type: "kicked_from_room",
+					Data: map[string]interface{}{
+						"room_id":      roomID,
+						"kicked_by":    client.GetUserID(),
+						"message":      "You have been kicked from the room",
+					},
+					RoomID:    roomID,
+					Timestamp: time.Now(),
+				})
+				break
+			}
+		}
+	}
+	h.mutex.Unlock()
+
+	client.SendMessage(&Message{
+		Type: "user_kicked",
+		Data: map[string]interface{}{
+			"room_id":      roomID,
+			"kicked_user":  targetUserID,
+			"message":      "User kicked successfully",
+		},
+		RoomID:    roomID,
+		Timestamp: time.Now(),
+	})
+}
+
+// handleMuteRoom handles room mute requests
+func (h *Hub) handleMuteRoom(ctx context.Context, client *Client, message *Message) {
+	data, ok := message.Data.(map[string]interface{})
+	if !ok {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": "Invalid request data",
+			},
+			Timestamp: time.Now(),
+		})
+		return
+	}
+
+	roomID, ok := data["room_id"].(string)
+	if !ok {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": "Room ID is required",
+			},
+			Timestamp: time.Now(),
+		})
+		return
+	}
+
+	err := h.roomService.MuteRoom(ctx, roomID, client.GetUserID())
+	if err != nil {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": err.Error(),
+			},
+			Timestamp: time.Now(),
+		})
+		return
+	}
+
+	// Broadcast room muted to all participants
+	muteMessage := &Message{
+		Type: "room_muted",
+		Data: map[string]interface{}{
+			"room_id":      roomID,
+			"muted_by":     client.GetUserID(),
+			"is_muted":     true,
+			"message":      "Room has been muted",
+		},
+		RoomID:    roomID,
+		Timestamp: time.Now(),
+	}
+
+	h.broadcast <- muteMessage
+}
+
+// handleUnmuteRoom handles room unmute requests
+func (h *Hub) handleUnmuteRoom(ctx context.Context, client *Client, message *Message) {
+	data, ok := message.Data.(map[string]interface{})
+	if !ok {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": "Invalid request data",
+			},
+			Timestamp: time.Now(),
+		})
+		return
+	}
+
+	roomID, ok := data["room_id"].(string)
+	if !ok {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": "Room ID is required",
+			},
+			Timestamp: time.Now(),
+		})
+		return
+	}
+
+	err := h.roomService.UnmuteRoom(ctx, roomID, client.GetUserID())
+	if err != nil {
+		client.SendMessage(&Message{
+			Type: "error",
+			Data: map[string]interface{}{
+				"message": err.Error(),
+			},
+			Timestamp: time.Now(),
+		})
+		return
+	}
+
+	// Broadcast room unmuted to all participants
+	unmuteMessage := &Message{
+		Type: "room_unmuted",
+		Data: map[string]interface{}{
+			"room_id":      roomID,
+			"unmuted_by":   client.GetUserID(),
+			"is_muted":     false,
+			"message":      "Room has been unmuted",
+		},
+		RoomID:    roomID,
+		Timestamp: time.Now(),
+	}
+
+	h.broadcast <- unmuteMessage
 }
