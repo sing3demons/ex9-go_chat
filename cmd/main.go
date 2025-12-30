@@ -81,19 +81,25 @@ func main() {
 	// Initialize Gin router
 	r := gin.Default()
 
-	// CORS middleware
-	r.Use(func(c *gin.Context) {
-		c.Header("Access-Control-Allow-Origin", "*")
-		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		c.Header("Access-Control-Allow-Headers", "Origin, Content-Type, Authorization")
+	// Security headers middleware
+	r.Use(middleware.APISecurityHeaders())
 
-		if c.Request.Method == "OPTIONS" {
-			c.AbortWithStatus(204)
-			return
-		}
+	// Enhanced CORS middleware
+	corsConfig := middleware.CORSConfig{
+		AllowOrigins:     []string{"http://localhost:3000", "http://localhost:5173", "*"}, // Allow common frontend dev ports
+		AllowMethods:     []string{"GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"},
+		AllowHeaders:     []string{"Origin", "Content-Type", "Authorization", "Accept", "X-Requested-With"},
+		ExposeHeaders:    []string{"X-Token-Refresh-Suggested"},
+		AllowCredentials: false,
+		MaxAge:           12 * 60 * 60, // 12 hours
+	}
+	r.Use(middleware.CORSWithConfig(corsConfig))
 
-		c.Next()
-	})
+	// Request logging middleware
+	r.Use(middleware.RequestLogging())
+
+	// Global rate limiting (more permissive)
+	r.Use(middleware.RateLimit())
 
 	// Health check endpoint
 	r.GET("/health", func(c *gin.Context) {
@@ -107,8 +113,9 @@ func main() {
 	// JWKS endpoint
 	r.GET("/.well-known/jwks.json", jwksHandler.GetJWKS)
 
-	// Auth routes (public)
+	// Auth routes (public) - with stricter rate limiting
 	auth := r.Group("/auth")
+	auth.Use(middleware.AuthRateLimit()) // More restrictive rate limiting for auth
 	{
 		auth.POST("/register", authHandler.Register)
 		auth.POST("/login", authHandler.Login)
@@ -127,6 +134,7 @@ func main() {
 	// User routes (protected)
 	users := r.Group("/users")
 	users.Use(authMiddleware.RequireAuth())
+	users.Use(middleware.UserRateLimit()) // User-specific rate limiting
 	{
 		users.GET("/profile", userHandler.GetProfile)
 		users.PUT("/profile", userHandler.UpdateProfile)
@@ -140,6 +148,7 @@ func main() {
 	// Room routes (protected)
 	rooms := r.Group("/rooms")
 	rooms.Use(authMiddleware.RequireAuth())
+	rooms.Use(middleware.UserRateLimit()) // User-specific rate limiting
 	{
 		rooms.POST("/", roomHandler.CreateRoom)
 		rooms.GET("/", roomHandler.GetUserRooms)
@@ -168,17 +177,19 @@ func main() {
 	// Message routes (protected)
 	messages := r.Group("/messages")
 	messages.Use(authMiddleware.RequireAuth())
+	messages.Use(middleware.UserRateLimit()) // User-specific rate limiting
 	{
 		messages.GET("/:id", messageHandler.GetMessage)
 		messages.PUT("/:id", messageHandler.UpdateMessage)
 		messages.DELETE("/:id", messageHandler.DeleteMessage)
 	}
 
-	// Admin routes (for testing)
+	// Admin routes (for testing and administration)
 	admin := r.Group("/admin")
-	// TODO: Add admin authentication middleware
+	admin.Use(authMiddleware.AdminOnly()) // Require admin privileges
 	{
 		admin.POST("/rotate-keys", jwksHandler.RotateKeys)
+		// Future admin endpoints can be added here
 	}
 
 	// Graceful shutdown
