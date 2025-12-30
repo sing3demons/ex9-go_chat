@@ -23,17 +23,7 @@ func main() {
 	// Load configuration
 	cfg := config.Load()
 
-	// Initialize JWKS service
-	jwksService := jwt.NewJWKSService()
-
-	// Initialize token service
-	tokenService := jwt.NewTokenService(
-		jwksService,
-		time.Duration(cfg.JWT.AccessTokenExpiry)*time.Minute,
-		time.Duration(cfg.JWT.RefreshTokenExpiry)*time.Hour,
-	)
-
-	// Initialize cache service
+	// Initialize cache service first
 	var cacheService cache.CacheService
 	if cfg.Redis.Host != "" {
 		// Use Redis cache
@@ -56,6 +46,14 @@ func main() {
 		cacheService = cacheMemory.NewCacheService()
 	}
 
+	// Initialize JWKS service with cache
+	jwksService := jwt.NewJWKSServiceWithCache(cacheService)
+
+	// Initialize token service
+	tokenService := jwt.NewTokenService(
+		jwksService,
+		time.Duration(cfg.JWT.AccessTokenExpiry)*time.Minute,
+		time.Duration(cfg.JWT.RefreshTokenExpiry)*time.Hour)
 	// Initialize repositories (using memory for now)
 	userRepo := repoMemory.NewUserRepository()
 	roomRepo := repoMemory.NewRoomRepository()
@@ -72,6 +70,9 @@ func main() {
 	// Initialize WebSocket hub
 	wsHub := websocket.NewHub(messageService, roomService, userService)
 	go wsHub.Run() // Start the hub in a goroutine
+
+	// Start background jobs for JWKS key management
+	go startJWKSBackgroundJobs(jwksService, cfg)
 
 	// Initialize handlers
 	authHandler := handler.NewAuthHandler(authService)
@@ -213,10 +214,12 @@ func main() {
 
 	// Admin routes (for testing and administration)
 	admin := r.Group("/admin")
-	admin.Use(authMiddleware.AdminOnly()) // Require admin privileges
+	admin.Use(authMiddleware.AdminOnly())  // Require admin privileges
 	admin.Use(middleware.AdminRateLimit()) // Admin-specific rate limiting
 	{
 		admin.POST("/rotate-keys", jwksHandler.RotateKeys)
+		admin.GET("/key-statistics", jwksHandler.GetKeyStatistics)
+		admin.POST("/cleanup-keys", jwksHandler.CleanupOldKeys)
 		// Future admin endpoints can be added here
 	}
 
@@ -232,5 +235,39 @@ func main() {
 	log.Printf("Starting Chat Backend server on :%s", cfg.Server.Port)
 	if err := r.Run(":" + cfg.Server.Port); err != nil {
 		log.Fatal("Failed to start server:", err)
+	}
+}
+
+// startJWKSBackgroundJobs starts background jobs for JWKS key management
+func startJWKSBackgroundJobs(jwksService *jwt.JWKSService, cfg *config.Config) {
+	// Key rotation job
+	keyRotationTicker := time.NewTicker(time.Duration(cfg.JWT.KeyRotationHours) * time.Hour)
+	defer keyRotationTicker.Stop()
+
+	// Key cleanup job (run daily)
+	keyCleanupTicker := time.NewTicker(24 * time.Hour)
+	defer keyCleanupTicker.Stop()
+
+	log.Printf("Starting JWKS background jobs - Key rotation: every %d hours, Key cleanup: daily", cfg.JWT.KeyRotationHours)
+
+	for {
+		select {
+		case <-keyRotationTicker.C:
+			log.Println("Rotating JWKS keys...")
+			if err := jwksService.RotateKeys(); err != nil {
+				log.Printf("Failed to rotate JWKS keys: %v", err)
+			} else {
+				log.Println("JWKS keys rotated successfully")
+			}
+
+		case <-keyCleanupTicker.C:
+			log.Println("Cleaning up old JWKS keys...")
+			maxAge := time.Duration(cfg.JWT.KeyCleanupDays) * 24 * time.Hour
+			if err := jwksService.CleanupOldKeys(maxAge); err != nil {
+				log.Printf("Failed to cleanup old JWKS keys: %v", err)
+			} else {
+				log.Printf("Old JWKS keys cleaned up (older than %d days)", cfg.JWT.KeyCleanupDays)
+			}
+		}
 	}
 }

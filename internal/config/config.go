@@ -33,6 +33,7 @@ type JWTConfig struct {
 	AccessTokenExpiry  int // minutes
 	RefreshTokenExpiry int // hours
 	KeyRotationHours   int
+	KeyCleanupDays     int // จำนวนวันที่เก็บ old keys ไว้
 }
 
 func Load() *Config {
@@ -55,6 +56,7 @@ func Load() *Config {
 			AccessTokenExpiry:  getEnvAsInt("JWT_ACCESS_EXPIRY", 15),  // 15 minutes
 			RefreshTokenExpiry: getEnvAsInt("JWT_REFRESH_EXPIRY", 24), // 24 hours
 			KeyRotationHours:   getEnvAsInt("JWT_KEY_ROTATION", 24),   // 24 hours
+			KeyCleanupDays:     getEnvAsInt("JWT_KEY_CLEANUP_DAYS", 7), // 7 days
 		},
 	}
 }
