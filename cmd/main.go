@@ -13,6 +13,7 @@ import (
 	"chat-backend/internal/middleware"
 	repoMemory "chat-backend/internal/repository/memory"
 	"chat-backend/internal/service"
+	"chat-backend/internal/websocket"
 	"chat-backend/pkg/jwt"
 
 	"github.com/gin-gonic/gin"
@@ -68,12 +69,17 @@ func main() {
 	roomService := service.NewRoomService(roomRepo, userRepo, cacheService, sessionService, realtimeService)
 	messageService := service.NewMessageService(messageRepo, roomRepo, userRepo, cacheService, realtimeService)
 
+	// Initialize WebSocket hub
+	wsHub := websocket.NewHub(messageService, roomService, userService)
+	go wsHub.Run() // Start the hub in a goroutine
+
 	// Initialize handlers
 	authHandler := handler.NewAuthHandler(authService)
 	jwksHandler := handler.NewJWKSHandler(jwksService)
 	userHandler := handler.NewUserHandler(userService)
 	roomHandler := handler.NewRoomHandler(roomService)
 	messageHandler := handler.NewMessageHandler(messageService)
+	wsHandler := handler.NewWebSocketHandler(wsHub, authService)
 
 	// Initialize middleware
 	authMiddleware := middleware.NewAuthMiddleware(authService)
@@ -192,8 +198,17 @@ func main() {
 		// Future admin endpoints can be added here
 	}
 
+	// WebSocket routes
+	ws := r.Group("/ws")
+	{
+		ws.GET("/connect", wsHandler.HandleWebSocket)
+		ws.GET("/online", wsHandler.GetOnlineUsers)
+		ws.GET("/rooms/:id/stats", wsHandler.GetRoomStats)
+	}
+
 	// Graceful shutdown
 	defer func() {
+		wsHub.Stop() // Stop the WebSocket hub
 		if err := cacheService.Close(); err != nil {
 			log.Printf("Error closing cache service: %v", err)
 		}
