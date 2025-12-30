@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"strings"
 	"time"
 
 	"chat-backend/internal/cache/memory"
@@ -16,8 +15,8 @@ import (
 )
 
 func main() {
-	fmt.Println("🚀 Backend Integration Check - Comprehensive Verification")
-	fmt.Println(strings.Repeat("=", 60))
+	fmt.Println("🚀 Backend Integration Test - Comprehensive Verification")
+	fmt.Println("=" * 60)
 
 	// Initialize all services
 	jwksService := jwt.NewJWKSService()
@@ -41,7 +40,7 @@ func main() {
 	ctx := context.Background()
 
 	fmt.Println("\n1️⃣  Testing Authentication System")
-	fmt.Println(strings.Repeat("-", 40))
+	fmt.Println("-" * 40)
 
 	// Test user registration
 	userData1 := domain.RegisterData{
@@ -76,7 +75,7 @@ func main() {
 	fmt.Printf("✅ Token validated for user: %s\n", validatedUser.Username)
 
 	fmt.Println("\n2️⃣  Testing User Management")
-	fmt.Println(strings.Repeat("-", 40))
+	fmt.Println("-" * 40)
 
 	// Create second user
 	userData2 := domain.RegisterData{
@@ -106,7 +105,7 @@ func main() {
 	fmt.Printf("✅ Online users retrieved: %d users\n", len(onlineUsers))
 
 	fmt.Println("\n3️⃣  Testing Room Management")
-	fmt.Println(strings.Repeat("-", 40))
+	fmt.Println("-" * 40)
 
 	// Create room
 	roomData := domain.CreateRoomData{
@@ -149,7 +148,7 @@ func main() {
 	fmt.Println("✅ Room unmuted successfully")
 
 	fmt.Println("\n4️⃣  Testing Message System")
-	fmt.Println(strings.Repeat("-", 40))
+	fmt.Println("-" * 40)
 
 	// Send message
 	messageData := domain.SendMessageData{
@@ -192,7 +191,7 @@ func main() {
 	fmt.Printf("✅ Message stats retrieved: %v total messages\n", stats["total_messages"])
 
 	fmt.Println("\n5️⃣  Testing WebSocket System")
-	fmt.Println(strings.Repeat("-", 40))
+	fmt.Println("-" * 40)
 
 	// Test WebSocket Hub
 	if wsHub == nil {
@@ -209,7 +208,7 @@ func main() {
 	fmt.Printf("✅ WebSocket room clients: %d clients in room\n", roomClientCount)
 
 	fmt.Println("\n6️⃣  Testing Cache System")
-	fmt.Println(strings.Repeat("-", 40))
+	fmt.Println("-" * 40)
 
 	// Test cache operations
 	testKey := "test_key"
@@ -244,7 +243,7 @@ func main() {
 	fmt.Println("✅ Cache hash operations successful")
 
 	fmt.Println("\n7️⃣  Testing Integration Scenarios")
-	fmt.Println(strings.Repeat("-", 40))
+	fmt.Println("-" * 40)
 
 	// Test complete user flow: register -> login -> create room -> send message
 	userData3 := domain.RegisterData{
@@ -264,7 +263,7 @@ func main() {
 		Password: "password123",
 	}
 
-	_, err = authService.Login(ctx, loginData3)
+	loginResult3, err := authService.Login(ctx, loginData3)
 	if err != nil {
 		log.Fatalf("❌ Failed to login user3: %v", err)
 	}
@@ -307,8 +306,8 @@ func main() {
 
 	fmt.Printf("✅ Final verification: %d messages, %d participants\n", len(finalMessages), len(finalParticipants))
 
-	fmt.Println("\n" + strings.Repeat("=", 60))
-	fmt.Println("🎉 BACKEND INTEGRATION CHECK COMPLETED SUCCESSFULLY!")
+	fmt.Println("\n" + "="*60)
+	fmt.Println("🎉 BACKEND INTEGRATION TEST COMPLETED SUCCESSFULLY!")
 	fmt.Println("🎉 All backend systems are working correctly:")
 	fmt.Println("   ✅ Authentication & Authorization (JWKS)")
 	fmt.Println("   ✅ User Management & Presence Tracking")
@@ -317,5 +316,5 @@ func main() {
 	fmt.Println("   ✅ WebSocket Hub & Client Management")
 	fmt.Println("   ✅ Cache Layer (Memory/Redis)")
 	fmt.Println("   ✅ Complete Integration Flows")
-	fmt.Println(strings.Repeat("=", 60))
+	fmt.Println("=" * 60)
 }
