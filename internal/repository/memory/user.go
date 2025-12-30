@@ -43,8 +43,9 @@ func (r *UserRepository) Create(user *domain.User) error {
 		user.ID = primitive.NewObjectID()
 	}
 
-	// Store user
-	r.users[user.ID] = user
+	// Store user (make a copy to avoid external modifications)
+	userCopy := *user
+	r.users[user.ID] = &userCopy
 	r.emails[strings.ToLower(user.Email)] = user.ID
 	r.usernames[strings.ToLower(user.Username)] = user.ID
 
@@ -110,8 +111,9 @@ func (r *UserRepository) Update(user *domain.User) error {
 		r.usernames[strings.ToLower(user.Username)] = user.ID
 	}
 
-	// Update user
-	r.users[user.ID] = user
+	// Update user (make a copy to avoid external modifications)
+	userCopy := *user
+	r.users[user.ID] = &userCopy
 
 	return nil
 }

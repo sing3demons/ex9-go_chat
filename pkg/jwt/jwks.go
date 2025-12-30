@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"time"
 
+	"chat-backend/internal/domain"
 	"github.com/golang-jwt/jwt/v5"
 )
 
@@ -117,7 +118,7 @@ func (j *JWKSService) RotateKeys() error {
 }
 
 func (j *JWKSService) ValidateToken(tokenString string) (*jwt.Token, error) {
-	token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
+	token, err := jwt.ParseWithClaims(tokenString, &domain.JWTClaims{}, func(token *jwt.Token) (interface{}, error) {
 		// Check signing method
 		if _, ok := token.Method.(*jwt.SigningMethodRSA); !ok {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
@@ -130,12 +131,7 @@ func (j *JWKSService) ValidateToken(tokenString string) (*jwt.Token, error) {
 		}
 		
 		// Get public key for validation
-		publicKey, exists := j.publicKeys[keyID]
-		if !exists {
-			return nil, fmt.Errorf("unknown key ID: %s", keyID)
-		}
-		
-		return publicKey, nil
+		return j.GetPublicKeyForValidation(keyID)
 	})
 	
 	if err != nil {
@@ -143,4 +139,13 @@ func (j *JWKSService) ValidateToken(tokenString string) (*jwt.Token, error) {
 	}
 	
 	return token, nil
+}
+
+func (j *JWKSService) GetPublicKeyForValidation(keyID string) (interface{}, error) {
+	publicKey, exists := j.publicKeys[keyID]
+	if !exists {
+		return nil, fmt.Errorf("unknown key ID: %s", keyID)
+	}
+	
+	return publicKey, nil
 }

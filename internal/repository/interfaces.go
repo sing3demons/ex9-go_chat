@@ -13,6 +13,7 @@ type UserRepository interface {
 	GetByID(id primitive.ObjectID) (*domain.User, error)
 	GetByEmail(email string) (*domain.User, error)
 	Update(user *domain.User) error
+	SetOnlineStatus(userID primitive.ObjectID, isOnline bool) error
 }
 
 type RoomRepository interface {
