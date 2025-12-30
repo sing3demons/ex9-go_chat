@@ -66,14 +66,14 @@ func main() {
 	realtimeService := service.NewRealtimeService(cacheService)
 	userService := service.NewUserService(userRepo, cacheService, authService)
 	roomService := service.NewRoomService(roomRepo, userRepo, cacheService, sessionService, realtimeService)
-	// messageService will be used in task 7.3 for message handlers
-	_ = service.NewMessageService(messageRepo, roomRepo, userRepo, cacheService, realtimeService)
+	messageService := service.NewMessageService(messageRepo, roomRepo, userRepo, cacheService, realtimeService)
 
 	// Initialize handlers
 	authHandler := handler.NewAuthHandler(authService)
 	jwksHandler := handler.NewJWKSHandler(jwksService)
 	userHandler := handler.NewUserHandler(userService)
 	roomHandler := handler.NewRoomHandler(roomService)
+	messageHandler := handler.NewMessageHandler(messageService)
 
 	// Initialize middleware
 	authMiddleware := middleware.NewAuthMiddleware(authService)
@@ -155,6 +155,23 @@ func main() {
 		rooms.POST("/:id/promote", roomHandler.PromoteToModerator)
 		rooms.POST("/:id/demote", roomHandler.DemoteFromModerator)
 		rooms.GET("/:id/stats", roomHandler.GetRoomStats)
+
+		// Message routes within rooms - using same parameter name :id for room
+		rooms.POST("/:id/messages", messageHandler.SendMessage)
+		rooms.GET("/:id/messages", messageHandler.GetRoomMessages)
+		rooms.GET("/:id/messages/recent", messageHandler.GetRecentRoomMessages)
+		rooms.GET("/:id/messages/search", messageHandler.SearchMessages)
+		rooms.GET("/:id/messages/stats", messageHandler.GetMessageStats)
+		rooms.POST("/:id/typing", messageHandler.BroadcastTypingIndicator)
+	}
+
+	// Message routes (protected)
+	messages := r.Group("/messages")
+	messages.Use(authMiddleware.RequireAuth())
+	{
+		messages.GET("/:id", messageHandler.GetMessage)
+		messages.PUT("/:id", messageHandler.UpdateMessage)
+		messages.DELETE("/:id", messageHandler.DeleteMessage)
 	}
 
 	// Admin routes (for testing)
