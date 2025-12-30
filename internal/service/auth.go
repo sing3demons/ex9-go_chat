@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"chat-backend/internal/cache"
 	"chat-backend/internal/domain"
 	"chat-backend/internal/repository"
 	"chat-backend/pkg/jwt"
@@ -13,13 +14,13 @@ import (
 
 type AuthService struct {
 	userRepo     repository.UserRepository
-	cacheService repository.CacheService
+	cacheService cache.CacheService
 	tokenService *jwt.TokenService
 }
 
 func NewAuthService(
 	userRepo repository.UserRepository,
-	cacheService repository.CacheService,
+	cacheService cache.CacheService,
 	tokenService *jwt.TokenService,
 ) *AuthService {
 	return &AuthService{
@@ -29,9 +30,7 @@ func NewAuthService(
 	}
 }
 
-func (s *AuthService) Register(userData domain.RegisterData) (*domain.User, error) {
-	ctx := context.Background()
-	
+func (s *AuthService) Register(ctx context.Context, userData domain.RegisterData) (*domain.User, error) {
 	// Check if user already exists
 	if _, err := s.userRepo.GetByEmail(ctx, userData.Email); err == nil {
 		return nil, fmt.Errorf("user with email already exists")
@@ -57,9 +56,7 @@ func (s *AuthService) Register(userData domain.RegisterData) (*domain.User, erro
 	return user, nil
 }
 
-func (s *AuthService) Login(credentials domain.LoginData) (*domain.AuthResult, error) {
-	ctx := context.Background()
-	
+func (s *AuthService) Login(ctx context.Context, credentials domain.LoginData) (*domain.AuthResult, error) {
 	// Get user by email
 	user, err := s.userRepo.GetByEmail(ctx, credentials.Email)
 	if err != nil {
@@ -97,9 +94,7 @@ func (s *AuthService) Login(credentials domain.LoginData) (*domain.AuthResult, e
 	return authResult, nil
 }
 
-func (s *AuthService) ValidateToken(tokenString string) (*domain.User, error) {
-	ctx := context.Background()
-	
+func (s *AuthService) ValidateToken(ctx context.Context, tokenString string) (*domain.User, error) {
 	// Validate token
 	claims, err := s.tokenService.ValidateAccessToken(tokenString)
 	if err != nil {
@@ -118,9 +113,7 @@ func (s *AuthService) ValidateToken(tokenString string) (*domain.User, error) {
 	return user, nil
 }
 
-func (s *AuthService) RefreshToken(refreshTokenString string) (*domain.AuthResult, error) {
-	ctx := context.Background()
-	
+func (s *AuthService) RefreshToken(ctx context.Context, refreshTokenString string) (*domain.AuthResult, error) {
 	// Validate refresh token
 	claims, err := s.tokenService.ValidateRefreshToken(refreshTokenString)
 	if err != nil {
@@ -161,9 +154,7 @@ func (s *AuthService) RefreshToken(refreshTokenString string) (*domain.AuthResul
 	return authResult, nil
 }
 
-func (s *AuthService) Logout(userID string) error {
-	ctx := context.Background()
-	
+func (s *AuthService) Logout(ctx context.Context, userID string) error {
 	// Update user offline status
 	if err := s.userRepo.SetOnlineStatus(ctx, userID, false); err != nil {
 		fmt.Printf("Warning: failed to update user offline status: %v\n", err)
@@ -193,6 +184,6 @@ func (s *AuthService) RevokeAllTokens(userID string) error {
 	return nil
 }
 
-func (s *AuthService) GetUserFromToken(tokenString string) (*domain.User, error) {
-	return s.ValidateToken(tokenString)
+func (s *AuthService) GetUserFromToken(ctx context.Context, tokenString string) (*domain.User, error) {
+	return s.ValidateToken(ctx, tokenString)
 }

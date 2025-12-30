@@ -2,8 +2,8 @@ package repository
 
 import (
 	"context"
-	"time"
 
+	"chat-backend/internal/cache"
 	"chat-backend/internal/domain"
 )
 
@@ -37,11 +37,5 @@ type MessageRepository interface {
 	Delete(ctx context.Context, id string) error
 }
 
-// Cache interface
-type CacheService interface {
-	Set(key string, value interface{}, expiration time.Duration) error
-	Get(key string) (interface{}, error)
-	Delete(key string) error
-	Publish(channel string, message interface{}) error
-	Subscribe(channel string) (<-chan interface{}, error)
-}
+// Cache interface - use the cache package interface
+type CacheService = cache.CacheService

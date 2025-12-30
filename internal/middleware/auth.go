@@ -42,9 +42,10 @@ func (m *AuthMiddleware) RequireAuth() gin.HandlerFunc {
 		}
 
 		token := parts[1]
+		ctx := c.Request.Context()
 
 		// Validate token and get user
-		user, err := m.authService.ValidateToken(token)
+		user, err := m.authService.ValidateToken(ctx, token)
 		if err != nil {
 			c.JSON(http.StatusUnauthorized, gin.H{
 				"error": "Invalid or expired token",
@@ -79,9 +80,10 @@ func (m *AuthMiddleware) OptionalAuth() gin.HandlerFunc {
 		}
 
 		token := parts[1]
+		ctx := c.Request.Context()
 
 		// Try to validate token and get user
-		user, err := m.authService.ValidateToken(token)
+		user, err := m.authService.ValidateToken(ctx, token)
 		if err == nil {
 			// Set user information in context if token is valid
 			c.Set("user", user)

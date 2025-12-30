@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"time"
 
+	"chat-backend/internal/cache"
 	cacheMemory "chat-backend/internal/cache/memory"
+	cacheRedis "chat-backend/internal/cache/redis"
 	"chat-backend/internal/config"
 	"chat-backend/internal/handler"
 	"chat-backend/internal/middleware"
@@ -30,9 +32,31 @@ func main() {
 		time.Duration(cfg.JWT.RefreshTokenExpiry)*time.Hour,
 	)
 
+	// Initialize cache service
+	var cacheService cache.CacheService
+	if cfg.Redis.Host != "" {
+		// Use Redis cache
+		redisCache, err := cacheRedis.NewCacheService(
+			cfg.Redis.Host,
+			cfg.Redis.Port,
+			cfg.Redis.Password,
+			cfg.Redis.DB,
+		)
+		if err != nil {
+			log.Printf("Failed to connect to Redis: %v. Falling back to memory cache.", err)
+			cacheService = cacheMemory.NewCacheService()
+		} else {
+			log.Println("Using Redis cache")
+			cacheService = redisCache
+		}
+	} else {
+		// Use memory cache
+		log.Println("Using memory cache")
+		cacheService = cacheMemory.NewCacheService()
+	}
+
 	// Initialize repositories (using memory for now)
 	userRepo := repoMemory.NewUserRepository()
-	cacheService := cacheMemory.NewCacheService()
 
 	// Initialize services
 	authService := service.NewAuthService(userRepo, cacheService, tokenService)
@@ -96,6 +120,13 @@ func main() {
 	{
 		admin.POST("/rotate-keys", jwksHandler.RotateKeys)
 	}
+
+	// Graceful shutdown
+	defer func() {
+		if err := cacheService.Close(); err != nil {
+			log.Printf("Error closing cache service: %v", err)
+		}
+	}()
 
 	// Start server
 	log.Printf("Starting Chat Backend server on :%s", cfg.Server.Port)

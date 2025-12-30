@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"chat-backend/internal/cache"
 	"fmt"
 	"sync"
 	"time"
@@ -12,31 +13,31 @@ type cacheItem struct {
 }
 
 type CacheService struct {
-	data      map[string]cacheItem
-	hashes    map[string]map[string]interface{}
-	sets      map[string]map[interface{}]bool
-	channels  map[string][]chan interface{}
-	mu        sync.RWMutex
+	data     map[string]cacheItem
+	hashes   map[string]map[string]interface{}
+	sets     map[string]map[interface{}]bool
+	channels map[string][]chan interface{}
+	mu       sync.RWMutex
 }
 
-func NewCacheService() *CacheService {
+func NewCacheService() cache.CacheService {
 	service := &CacheService{
 		data:     make(map[string]cacheItem),
 		hashes:   make(map[string]map[string]interface{}),
 		sets:     make(map[string]map[interface{}]bool),
 		channels: make(map[string][]chan interface{}),
 	}
-	
+
 	// Start cleanup goroutine
 	go service.cleanup()
-	
+
 	return service
 }
 
 func (c *CacheService) cleanup() {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
-	
+
 	for range ticker.C {
 		c.mu.Lock()
 		now := time.Now()
@@ -134,11 +135,11 @@ func (c *CacheService) Subscribe(channel string) (<-chan interface{}, error) {
 	defer c.mu.Unlock()
 
 	ch := make(chan interface{}, 100) // Buffered channel
-	
+
 	if c.channels[channel] == nil {
 		c.channels[channel] = make([]chan interface{}, 0)
 	}
-	
+
 	c.channels[channel] = append(c.channels[channel], ch)
 
 	return ch, nil
@@ -293,7 +294,7 @@ func (c *CacheService) Close() error {
 func (c *CacheService) Clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	
+
 	c.data = make(map[string]cacheItem)
 	c.hashes = make(map[string]map[string]interface{})
 	c.sets = make(map[string]map[interface{}]bool)

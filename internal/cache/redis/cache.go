@@ -1,6 +1,7 @@
 package redis
 
 import (
+	"chat-backend/internal/cache"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,11 +15,17 @@ type CacheService struct {
 	ctx    context.Context
 }
 
-func NewCacheService(host, port, password string, db int) (*CacheService, error) {
+func NewCacheService(host, port, password string, db int) (cache.CacheService, error) {
 	rdb := redis.NewClient(&redis.Options{
-		Addr:     fmt.Sprintf("%s:%s", host, port),
-		Password: password,
-		DB:       db,
+		Addr:         fmt.Sprintf("%s:%s", host, port),
+		Password:     password,
+		DB:           db,
+		PoolSize:     10,                // Connection pool size
+		MinIdleConns: 5,                 // Minimum idle connections
+		MaxRetries:   3,                 // Maximum retries for failed commands
+		DialTimeout:  5 * time.Second,   // Connection timeout
+		ReadTimeout:  3 * time.Second,   // Read timeout
+		WriteTimeout: 3 * time.Second,   // Write timeout
 	})
 
 	ctx := context.Background()

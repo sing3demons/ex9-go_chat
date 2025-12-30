@@ -6,6 +6,7 @@ import (
 
 	"chat-backend/internal/domain"
 	"chat-backend/internal/service"
+
 	"github.com/gin-gonic/gin"
 	"github.com/go-playground/validator/v10"
 )
@@ -42,7 +43,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	}
 
 	// Register user
-	user, err := h.authService.Register(registerData)
+	user, err := h.authService.Register(c.Request.Context(), registerData)
 	if err != nil {
 		if strings.Contains(err.Error(), "already exists") {
 			c.JSON(http.StatusConflict, gin.H{
@@ -82,7 +83,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	}
 
 	// Login user
-	authResult, err := h.authService.Login(loginData)
+	authResult, err := h.authService.Login(c.Request.Context(), loginData)
 	if err != nil {
 		if strings.Contains(err.Error(), "invalid credentials") {
 			c.JSON(http.StatusUnauthorized, gin.H{
@@ -122,7 +123,7 @@ func (h *AuthHandler) RefreshToken(c *gin.Context) {
 	}
 
 	// Refresh tokens
-	authResult, err := h.authService.RefreshToken(request.RefreshToken)
+	authResult, err := h.authService.RefreshToken(c.Request.Context(), request.RefreshToken)
 	if err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{
 			"error": "Invalid refresh token",
@@ -144,7 +145,7 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 	}
 
 	// Logout user
-	if err := h.authService.Logout(userID.(string)); err != nil {
+	if err := h.authService.Logout(c.Request.Context(), userID.(string)); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": "Failed to logout",
 		})
