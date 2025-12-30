@@ -4,14 +4,13 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 type Session struct {
-	UserID       primitive.ObjectID  `bson:"user_id" json:"userId"`
-	SocketID     string              `bson:"socket_id" json:"socketId"`
-	RoomID       *primitive.ObjectID `bson:"room_id,omitempty" json:"roomId,omitempty"`
-	LastActivity time.Time           `bson:"last_activity" json:"lastActivity"`
+	UserID       string     `bson:"user_id" json:"userId"`
+	SocketID     string     `bson:"socket_id" json:"socketId"`
+	RoomID       *string    `bson:"room_id,omitempty" json:"roomId,omitempty"`
+	LastActivity time.Time  `bson:"last_activity" json:"lastActivity"`
 }
 
 type JWTClaims struct {
@@ -38,7 +37,7 @@ func (s *Session) IsActive(timeout time.Duration) bool {
 	return time.Since(s.LastActivity) < timeout
 }
 
-func NewSession(userID primitive.ObjectID, socketID string) *Session {
+func NewSession(userID string, socketID string) *Session {
 	return &Session{
 		UserID:       userID,
 		SocketID:     socketID,

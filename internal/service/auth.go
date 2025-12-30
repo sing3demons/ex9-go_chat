@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -8,7 +9,6 @@ import (
 	"chat-backend/internal/repository"
 	"chat-backend/pkg/jwt"
 	"chat-backend/pkg/password"
-	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 type AuthService struct {
@@ -30,8 +30,10 @@ func NewAuthService(
 }
 
 func (s *AuthService) Register(userData domain.RegisterData) (*domain.User, error) {
+	ctx := context.Background()
+	
 	// Check if user already exists
-	if _, err := s.userRepo.GetByEmail(userData.Email); err == nil {
+	if _, err := s.userRepo.GetByEmail(ctx, userData.Email); err == nil {
 		return nil, fmt.Errorf("user with email already exists")
 	}
 
@@ -45,7 +47,7 @@ func (s *AuthService) Register(userData domain.RegisterData) (*domain.User, erro
 	user := domain.NewUser(userData, hashedPassword)
 
 	// Save to database
-	if err := s.userRepo.Create(user); err != nil {
+	if err := s.userRepo.Create(ctx, user); err != nil {
 		return nil, fmt.Errorf("failed to create user: %w", err)
 	}
 
@@ -56,8 +58,10 @@ func (s *AuthService) Register(userData domain.RegisterData) (*domain.User, erro
 }
 
 func (s *AuthService) Login(credentials domain.LoginData) (*domain.AuthResult, error) {
+	ctx := context.Background()
+	
 	// Get user by email
-	user, err := s.userRepo.GetByEmail(credentials.Email)
+	user, err := s.userRepo.GetByEmail(ctx, credentials.Email)
 	if err != nil {
 		return nil, fmt.Errorf("invalid credentials")
 	}
@@ -69,7 +73,7 @@ func (s *AuthService) Login(credentials domain.LoginData) (*domain.AuthResult, e
 
 	// Update user online status
 	user.SetOnline()
-	if err := s.userRepo.Update(user); err != nil {
+	if err := s.userRepo.Update(ctx, user); err != nil {
 		// Log error but don't fail login
 		fmt.Printf("Warning: failed to update user online status: %v\n", err)
 	}
@@ -81,7 +85,7 @@ func (s *AuthService) Login(credentials domain.LoginData) (*domain.AuthResult, e
 	}
 
 	// Store refresh token in cache (for revocation)
-	refreshTokenKey := fmt.Sprintf("refresh_token:%s", user.ID.Hex())
+	refreshTokenKey := fmt.Sprintf("refresh_token:%s", user.ID)
 	if err := s.cacheService.Set(refreshTokenKey, authResult.RefreshToken, 24*time.Hour); err != nil {
 		// Log error but don't fail login
 		fmt.Printf("Warning: failed to cache refresh token: %v\n", err)
@@ -94,20 +98,16 @@ func (s *AuthService) Login(credentials domain.LoginData) (*domain.AuthResult, e
 }
 
 func (s *AuthService) ValidateToken(tokenString string) (*domain.User, error) {
+	ctx := context.Background()
+	
 	// Validate token
 	claims, err := s.tokenService.ValidateAccessToken(tokenString)
 	if err != nil {
 		return nil, fmt.Errorf("invalid token: %w", err)
 	}
 
-	// Get user ID from claims
-	userID, err := primitive.ObjectIDFromHex(claims.UserID)
-	if err != nil {
-		return nil, fmt.Errorf("invalid user ID in token: %w", err)
-	}
-
 	// Get user from database
-	user, err := s.userRepo.GetByID(userID)
+	user, err := s.userRepo.GetByID(ctx, claims.UserID)
 	if err != nil {
 		return nil, fmt.Errorf("user not found: %w", err)
 	}
@@ -119,20 +119,16 @@ func (s *AuthService) ValidateToken(tokenString string) (*domain.User, error) {
 }
 
 func (s *AuthService) RefreshToken(refreshTokenString string) (*domain.AuthResult, error) {
+	ctx := context.Background()
+	
 	// Validate refresh token
 	claims, err := s.tokenService.ValidateRefreshToken(refreshTokenString)
 	if err != nil {
 		return nil, fmt.Errorf("invalid refresh token: %w", err)
 	}
 
-	// Get user ID from claims
-	userID, err := primitive.ObjectIDFromHex(claims.Subject)
-	if err != nil {
-		return nil, fmt.Errorf("invalid user ID in refresh token: %w", err)
-	}
-
 	// Check if refresh token is still valid in cache
-	refreshTokenKey := fmt.Sprintf("refresh_token:%s", userID.Hex())
+	refreshTokenKey := fmt.Sprintf("refresh_token:%s", claims.Subject)
 	cachedToken, err := s.cacheService.Get(refreshTokenKey)
 	if err != nil {
 		return nil, fmt.Errorf("refresh token not found or expired")
@@ -143,7 +139,7 @@ func (s *AuthService) RefreshToken(refreshTokenString string) (*domain.AuthResul
 	}
 
 	// Get user from database
-	user, err := s.userRepo.GetByID(userID)
+	user, err := s.userRepo.GetByID(ctx, claims.Subject)
 	if err != nil {
 		return nil, fmt.Errorf("user not found: %w", err)
 	}
@@ -166,14 +162,10 @@ func (s *AuthService) RefreshToken(refreshTokenString string) (*domain.AuthResul
 }
 
 func (s *AuthService) Logout(userID string) error {
-	// Parse user ID
-	objectID, err := primitive.ObjectIDFromHex(userID)
-	if err != nil {
-		return fmt.Errorf("invalid user ID: %w", err)
-	}
-
+	ctx := context.Background()
+	
 	// Update user offline status
-	if err := s.userRepo.SetOnlineStatus(objectID, false); err != nil {
+	if err := s.userRepo.SetOnlineStatus(ctx, userID, false); err != nil {
 		fmt.Printf("Warning: failed to update user offline status: %v\n", err)
 	}
 

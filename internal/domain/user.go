@@ -2,18 +2,16 @@ package domain
 
 import (
 	"time"
-
-	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 type User struct {
-	ID           primitive.ObjectID `bson:"_id,omitempty" json:"id"`
-	Username     string             `bson:"username" json:"username" validate:"required,min=3,max=50"`
-	Email        string             `bson:"email" json:"email" validate:"required,email"`
-	PasswordHash string             `bson:"password_hash" json:"-"`
-	CreatedAt    time.Time          `bson:"created_at" json:"createdAt"`
-	LastSeen     time.Time          `bson:"last_seen" json:"lastSeen"`
-	IsOnline     bool               `bson:"is_online" json:"isOnline"`
+	ID           string    `bson:"_id,omitempty" json:"id"`
+	Username     string    `bson:"username" json:"username" validate:"required,min=3,max=50"`
+	Email        string    `bson:"email" json:"email" validate:"required,email"`
+	PasswordHash string    `bson:"password_hash" json:"-"`
+	CreatedAt    time.Time `bson:"created_at" json:"createdAt"`
+	LastSeen     time.Time `bson:"last_seen" json:"lastSeen"`
+	IsOnline     bool      `bson:"is_online" json:"isOnline"`
 }
 
 type RegisterData struct {

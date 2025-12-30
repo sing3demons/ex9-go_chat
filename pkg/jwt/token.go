@@ -35,7 +35,7 @@ func (t *TokenService) GenerateTokenPair(user *domain.User) (*domain.AuthResult,
 
 	// Create access token claims
 	accessClaims := &domain.JWTClaims{
-		UserID:   user.ID.Hex(),
+		UserID:   user.ID,
 		Username: user.Username,
 		KeyID:    keyID,
 		RegisteredClaims: jwt.RegisteredClaims{
@@ -43,7 +43,7 @@ func (t *TokenService) GenerateTokenPair(user *domain.User) (*domain.AuthResult,
 			IssuedAt:  jwt.NewNumericDate(now),
 			NotBefore: jwt.NewNumericDate(now),
 			Issuer:    "chat-backend",
-			Subject:   user.ID.Hex(),
+			Subject:   user.ID,
 			ID:        primitive.NewObjectID().Hex(),
 		},
 	}
@@ -63,7 +63,7 @@ func (t *TokenService) GenerateTokenPair(user *domain.User) (*domain.AuthResult,
 		IssuedAt:  jwt.NewNumericDate(now),
 		NotBefore: jwt.NewNumericDate(now),
 		Issuer:    "chat-backend",
-		Subject:   user.ID.Hex(),
+		Subject:   user.ID,
 		ID:        primitive.NewObjectID().Hex(),
 	}
 
@@ -145,16 +145,11 @@ func (t *TokenService) RefreshTokenPair(refreshTokenString string, user *domain.
 	return t.GenerateTokenPair(user)
 }
 
-func (t *TokenService) ExtractUserIDFromToken(tokenString string) (primitive.ObjectID, error) {
+func (t *TokenService) ExtractUserIDFromToken(tokenString string) (string, error) {
 	claims, err := t.ValidateAccessToken(tokenString)
 	if err != nil {
-		return primitive.NilObjectID, err
+		return "", err
 	}
 
-	userID, err := primitive.ObjectIDFromHex(claims.UserID)
-	if err != nil {
-		return primitive.NilObjectID, fmt.Errorf("invalid user ID in token: %w", err)
-	}
-
-	return userID, nil
+	return claims.UserID, nil
 }

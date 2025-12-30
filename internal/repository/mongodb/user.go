@@ -6,31 +6,50 @@ import (
 	"time"
 
 	"chat-backend/internal/domain"
+	"chat-backend/internal/repository"
+
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
 )
 
-type UserRepository struct {
+type userMongoRepository struct {
 	collection *mongo.Collection
 }
 
-func NewUserRepository(db *Database) *UserRepository {
-	return &UserRepository{
+func NewUserRepository(db *Database) repository.UserRepository {
+	return &userMongoRepository{
 		collection: db.GetCollection("users"),
 	}
 }
 
-func (r *UserRepository) Create(user *domain.User) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (r *userMongoRepository) Create(ctx context.Context, user *domain.User) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	// Set ID if not provided
-	if user.ID.IsZero() {
-		user.ID = primitive.NewObjectID()
+	// Generate ID if not provided
+	if user.ID == "" {
+		user.ID = primitive.NewObjectID().Hex()
 	}
 
-	result, err := r.collection.InsertOne(ctx, user)
+	// Convert string ID to ObjectID for MongoDB
+	objectID, err := primitive.ObjectIDFromHex(user.ID)
+	if err != nil {
+		return fmt.Errorf("invalid ID format: %w", err)
+	}
+
+	// Create a MongoDB document with ObjectID
+	doc := bson.M{
+		"_id":           objectID,
+		"username":      user.Username,
+		"email":         user.Email,
+		"password_hash": user.PasswordHash,
+		"created_at":    user.CreatedAt,
+		"last_seen":     user.LastSeen,
+		"is_online":     user.IsOnline,
+	}
+
+	_, err = r.collection.InsertOne(ctx, doc)
 	if err != nil {
 		if mongo.IsDuplicateKeyError(err) {
 			return fmt.Errorf("user with email or username already exists")
@@ -38,20 +57,20 @@ func (r *UserRepository) Create(user *domain.User) error {
 		return fmt.Errorf("failed to create user: %w", err)
 	}
 
-	// Update user ID if it was generated
-	if insertedID, ok := result.InsertedID.(primitive.ObjectID); ok {
-		user.ID = insertedID
-	}
-
 	return nil
 }
 
-func (r *UserRepository) GetByID(id primitive.ObjectID) (*domain.User, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (r *userMongoRepository) GetByID(ctx context.Context, id string) (*domain.User, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	var user domain.User
-	err := r.collection.FindOne(ctx, bson.M{"_id": id}).Decode(&user)
+	objectID, err := primitive.ObjectIDFromHex(id)
+	if err != nil {
+		return nil, fmt.Errorf("invalid ID format: %w", err)
+	}
+
+	var result bson.M
+	err = r.collection.FindOne(ctx, bson.M{"_id": objectID}).Decode(&result)
 	if err != nil {
 		if err == mongo.ErrNoDocuments {
 			return nil, fmt.Errorf("user not found")
@@ -59,15 +78,26 @@ func (r *UserRepository) GetByID(id primitive.ObjectID) (*domain.User, error) {
 		return nil, fmt.Errorf("failed to get user by ID: %w", err)
 	}
 
-	return &user, nil
+	// Convert MongoDB document to domain User
+	user := &domain.User{
+		ID:           result["_id"].(primitive.ObjectID).Hex(),
+		Username:     result["username"].(string),
+		Email:        result["email"].(string),
+		PasswordHash: result["password_hash"].(string),
+		CreatedAt:    result["created_at"].(primitive.DateTime).Time(),
+		LastSeen:     result["last_seen"].(primitive.DateTime).Time(),
+		IsOnline:     result["is_online"].(bool),
+	}
+
+	return user, nil
 }
 
-func (r *UserRepository) GetByEmail(email string) (*domain.User, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (r *userMongoRepository) GetByEmail(ctx context.Context, email string) (*domain.User, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	var user domain.User
-	err := r.collection.FindOne(ctx, bson.M{"email": email}).Decode(&user)
+	var result bson.M
+	err := r.collection.FindOne(ctx, bson.M{"email": email}).Decode(&result)
 	if err != nil {
 		if err == mongo.ErrNoDocuments {
 			return nil, fmt.Errorf("user not found")
@@ -75,21 +105,37 @@ func (r *UserRepository) GetByEmail(email string) (*domain.User, error) {
 		return nil, fmt.Errorf("failed to get user by email: %w", err)
 	}
 
-	return &user, nil
+	// Convert MongoDB document to domain User
+	user := &domain.User{
+		ID:           result["_id"].(primitive.ObjectID).Hex(),
+		Username:     result["username"].(string),
+		Email:        result["email"].(string),
+		PasswordHash: result["password_hash"].(string),
+		CreatedAt:    result["created_at"].(primitive.DateTime).Time(),
+		LastSeen:     result["last_seen"].(primitive.DateTime).Time(),
+		IsOnline:     result["is_online"].(bool),
+	}
+
+	return user, nil
 }
 
-func (r *UserRepository) Update(user *domain.User) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (r *userMongoRepository) Update(ctx context.Context, user *domain.User) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	filter := bson.M{"_id": user.ID}
+	objectID, err := primitive.ObjectIDFromHex(user.ID)
+	if err != nil {
+		return fmt.Errorf("invalid ID format: %w", err)
+	}
+
+	filter := bson.M{"_id": objectID}
 	update := bson.M{
 		"$set": bson.M{
-			"username":     user.Username,
-			"email":        user.Email,
+			"username":      user.Username,
+			"email":         user.Email,
 			"password_hash": user.PasswordHash,
-			"last_seen":    user.LastSeen,
-			"is_online":    user.IsOnline,
+			"last_seen":     user.LastSeen,
+			"is_online":     user.IsOnline,
 		},
 	}
 
@@ -105,12 +151,33 @@ func (r *UserRepository) Update(user *domain.User) error {
 	return nil
 }
 
-func (r *UserRepository) GetByUsername(username string) (*domain.User, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (r *userMongoRepository) Delete(ctx context.Context, id string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	var user domain.User
-	err := r.collection.FindOne(ctx, bson.M{"username": username}).Decode(&user)
+	objectID, err := primitive.ObjectIDFromHex(id)
+	if err != nil {
+		return fmt.Errorf("invalid ID format: %w", err)
+	}
+
+	result, err := r.collection.DeleteOne(ctx, bson.M{"_id": objectID})
+	if err != nil {
+		return fmt.Errorf("failed to delete user: %w", err)
+	}
+
+	if result.DeletedCount == 0 {
+		return fmt.Errorf("user not found")
+	}
+
+	return nil
+}
+
+func (r *userMongoRepository) GetByUsername(ctx context.Context, username string) (*domain.User, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	var result bson.M
+	err := r.collection.FindOne(ctx, bson.M{"username": username}).Decode(&result)
 	if err != nil {
 		if err == mongo.ErrNoDocuments {
 			return nil, fmt.Errorf("user not found")
@@ -118,17 +185,33 @@ func (r *UserRepository) GetByUsername(username string) (*domain.User, error) {
 		return nil, fmt.Errorf("failed to get user by username: %w", err)
 	}
 
-	return &user, nil
+	// Convert MongoDB document to domain User
+	user := &domain.User{
+		ID:           result["_id"].(primitive.ObjectID).Hex(),
+		Username:     result["username"].(string),
+		Email:        result["email"].(string),
+		PasswordHash: result["password_hash"].(string),
+		CreatedAt:    result["created_at"].(primitive.DateTime).Time(),
+		LastSeen:     result["last_seen"].(primitive.DateTime).Time(),
+		IsOnline:     result["is_online"].(bool),
+	}
+
+	return user, nil
 }
 
-func (r *UserRepository) SetOnlineStatus(userID primitive.ObjectID, isOnline bool) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (r *userMongoRepository) SetOnlineStatus(ctx context.Context, userID string, isOnline bool) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	filter := bson.M{"_id": userID}
+	objectID, err := primitive.ObjectIDFromHex(userID)
+	if err != nil {
+		return fmt.Errorf("invalid user ID format: %w", err)
+	}
+
+	filter := bson.M{"_id": objectID}
 	update := bson.M{
 		"$set": bson.M{
-			"is_online":  isOnline,
+			"is_online": isOnline,
 			"last_seen": time.Now(),
 		},
 	}

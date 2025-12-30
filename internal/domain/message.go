@@ -2,22 +2,20 @@ package domain
 
 import (
 	"time"
-
-	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 type Message struct {
-	ID        primitive.ObjectID `bson:"_id,omitempty" json:"id"`
-	Content   string             `bson:"content" json:"content" validate:"required,min=1,max=1000"`
-	SenderID  primitive.ObjectID `bson:"sender_id" json:"senderId"`
-	RoomID    primitive.ObjectID `bson:"room_id" json:"roomId"`
-	Timestamp time.Time          `bson:"timestamp" json:"timestamp"`
-	Type      string             `bson:"type" json:"type"` // "text" | "system"
+	ID        string    `bson:"_id,omitempty" json:"id"`
+	Content   string    `bson:"content" json:"content" validate:"required,min=1,max=1000"`
+	SenderID  string    `bson:"sender_id" json:"senderId"`
+	RoomID    string    `bson:"room_id" json:"roomId"`
+	Timestamp time.Time `bson:"timestamp" json:"timestamp"`
+	Type      string    `bson:"type" json:"type"` // "text" | "system"
 }
 
 type SendMessageData struct {
-	Content string             `json:"content" validate:"required,min=1,max=1000"`
-	RoomID  primitive.ObjectID `json:"room_id" validate:"required"`
+	Content string `json:"content" validate:"required,min=1,max=1000"`
+	RoomID  string `json:"room_id" validate:"required"`
 }
 
 // Business logic methods
@@ -29,7 +27,7 @@ func (m *Message) IsTextMessage() bool {
 	return m.Type == "text"
 }
 
-func NewTextMessage(content string, senderID, roomID primitive.ObjectID) *Message {
+func NewTextMessage(content string, senderID, roomID string) *Message {
 	return &Message{
 		Content:   content,
 		SenderID:  senderID,
@@ -39,10 +37,10 @@ func NewTextMessage(content string, senderID, roomID primitive.ObjectID) *Messag
 	}
 }
 
-func NewSystemMessage(content string, roomID primitive.ObjectID) *Message {
+func NewSystemMessage(content string, roomID string) *Message {
 	return &Message{
 		Content:   content,
-		SenderID:  primitive.NilObjectID, // System messages have no sender
+		SenderID:  "", // System messages have no sender
 		RoomID:    roomID,
 		Timestamp: time.Now(),
 		Type:      "system",

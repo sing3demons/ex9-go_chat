@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"chat-backend/internal/domain"
+
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
@@ -27,8 +28,8 @@ func (r *RoomRepository) Create(room *domain.Room) error {
 	defer cancel()
 
 	// Set ID if not provided
-	if room.ID.IsZero() {
-		room.ID = primitive.NewObjectID()
+	if room.ID == "" {
+		room.ID = primitive.NewObjectID().Hex()
 	}
 
 	result, err := r.collection.InsertOne(ctx, room)
@@ -38,7 +39,7 @@ func (r *RoomRepository) Create(room *domain.Room) error {
 
 	// Update room ID if it was generated
 	if insertedID, ok := result.InsertedID.(primitive.ObjectID); ok {
-		room.ID = insertedID
+		room.ID = insertedID.Hex()
 	}
 
 	return nil
@@ -120,13 +121,13 @@ func (r *RoomRepository) Update(room *domain.Room) error {
 	return nil
 }
 
-func (r *RoomRepository) AddParticipant(roomID, userID primitive.ObjectID, role string) error {
+func (r *RoomRepository) AddParticipant(roomID, userID string, role string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	// Check if user is already a participant
 	filter := bson.M{
-		"_id": roomID,
+		"_id":                  roomID,
 		"participants.user_id": bson.M{"$ne": userID},
 	}
 

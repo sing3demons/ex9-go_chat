@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -10,21 +11,21 @@ import (
 )
 
 type UserRepository struct {
-	users map[primitive.ObjectID]*domain.User
-	emails map[string]primitive.ObjectID
-	usernames map[string]primitive.ObjectID
-	mu    sync.RWMutex
+	users     map[string]*domain.User
+	emails    map[string]string
+	usernames map[string]string
+	mu        sync.RWMutex
 }
 
 func NewUserRepository() *UserRepository {
 	return &UserRepository{
-		users:     make(map[primitive.ObjectID]*domain.User),
-		emails:    make(map[string]primitive.ObjectID),
-		usernames: make(map[string]primitive.ObjectID),
+		users:     make(map[string]*domain.User),
+		emails:    make(map[string]string),
+		usernames: make(map[string]string),
 	}
 }
 
-func (r *UserRepository) Create(user *domain.User) error {
+func (r *UserRepository) Create(ctx context.Context, user *domain.User) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -38,9 +39,9 @@ func (r *UserRepository) Create(user *domain.User) error {
 		return fmt.Errorf("user with username already exists")
 	}
 
-	// Set ID if not provided
-	if user.ID.IsZero() {
-		user.ID = primitive.NewObjectID()
+	// Generate ID if not provided
+	if user.ID == "" {
+		user.ID = primitive.NewObjectID().Hex()
 	}
 
 	// Store user (make a copy to avoid external modifications)
@@ -52,7 +53,7 @@ func (r *UserRepository) Create(user *domain.User) error {
 	return nil
 }
 
-func (r *UserRepository) GetByID(id primitive.ObjectID) (*domain.User, error) {
+func (r *UserRepository) GetByID(ctx context.Context, id string) (*domain.User, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
@@ -66,7 +67,7 @@ func (r *UserRepository) GetByID(id primitive.ObjectID) (*domain.User, error) {
 	return &userCopy, nil
 }
 
-func (r *UserRepository) GetByEmail(email string) (*domain.User, error) {
+func (r *UserRepository) GetByEmail(ctx context.Context, email string) (*domain.User, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
@@ -80,7 +81,7 @@ func (r *UserRepository) GetByEmail(email string) (*domain.User, error) {
 	return &userCopy, nil
 }
 
-func (r *UserRepository) Update(user *domain.User) error {
+func (r *UserRepository) Update(ctx context.Context, user *domain.User) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -118,7 +119,24 @@ func (r *UserRepository) Update(user *domain.User) error {
 	return nil
 }
 
-func (r *UserRepository) GetByUsername(username string) (*domain.User, error) {
+func (r *UserRepository) Delete(ctx context.Context, id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	user, exists := r.users[id]
+	if !exists {
+		return fmt.Errorf("user not found")
+	}
+
+	// Remove from all maps
+	delete(r.users, id)
+	delete(r.emails, strings.ToLower(user.Email))
+	delete(r.usernames, strings.ToLower(user.Username))
+
+	return nil
+}
+
+func (r *UserRepository) GetByUsername(ctx context.Context, username string) (*domain.User, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
@@ -132,7 +150,7 @@ func (r *UserRepository) GetByUsername(username string) (*domain.User, error) {
 	return &userCopy, nil
 }
 
-func (r *UserRepository) SetOnlineStatus(userID primitive.ObjectID, isOnline bool) error {
+func (r *UserRepository) SetOnlineStatus(ctx context.Context, userID string, isOnline bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -154,10 +172,10 @@ func (r *UserRepository) SetOnlineStatus(userID primitive.ObjectID, isOnline boo
 func (r *UserRepository) Clear() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	
-	r.users = make(map[primitive.ObjectID]*domain.User)
-	r.emails = make(map[string]primitive.ObjectID)
-	r.usernames = make(map[string]primitive.ObjectID)
+
+	r.users = make(map[string]*domain.User)
+	r.emails = make(map[string]string)
+	r.usernames = make(map[string]string)
 }
 
 func (r *UserRepository) Count() int {

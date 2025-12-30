@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"chat-backend/internal/service"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -54,7 +55,7 @@ func (m *AuthMiddleware) RequireAuth() gin.HandlerFunc {
 
 		// Set user information in context
 		c.Set("user", user)
-		c.Set("user_id", user.ID.Hex())
+		c.Set("user_id", user.ID)
 		c.Set("username", user.Username)
 
 		c.Next()
@@ -84,7 +85,7 @@ func (m *AuthMiddleware) OptionalAuth() gin.HandlerFunc {
 		if err == nil {
 			// Set user information in context if token is valid
 			c.Set("user", user)
-			c.Set("user_id", user.ID.Hex())
+			c.Set("user_id", user.ID)
 			c.Set("username", user.Username)
 		}
 

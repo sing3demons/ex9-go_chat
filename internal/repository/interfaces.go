@@ -1,34 +1,40 @@
 package repository
 
 import (
+	"context"
 	"time"
 
 	"chat-backend/internal/domain"
-	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 // Repository interfaces for data access
 type UserRepository interface {
-	Create(user *domain.User) error
-	GetByID(id primitive.ObjectID) (*domain.User, error)
-	GetByEmail(email string) (*domain.User, error)
-	Update(user *domain.User) error
-	SetOnlineStatus(userID primitive.ObjectID, isOnline bool) error
+	Create(ctx context.Context, user *domain.User) error
+	GetByID(ctx context.Context, id string) (*domain.User, error)
+	GetByEmail(ctx context.Context, email string) (*domain.User, error)
+	GetByUsername(ctx context.Context, username string) (*domain.User, error)
+	Update(ctx context.Context, user *domain.User) error
+	Delete(ctx context.Context, id string) error
+	SetOnlineStatus(ctx context.Context, userID string, isOnline bool) error
 }
 
 type RoomRepository interface {
-	Create(room *domain.Room) error
-	GetByID(id primitive.ObjectID) (*domain.Room, error)
-	GetByUserID(userID primitive.ObjectID) ([]*domain.Room, error)
-	Update(room *domain.Room) error
-	AddParticipant(roomID, userID primitive.ObjectID, role string) error
-	RemoveParticipant(roomID, userID primitive.ObjectID) error
+	Create(ctx context.Context, room *domain.Room) error
+	GetByID(ctx context.Context, id string) (*domain.Room, error)
+	GetByUserID(ctx context.Context, userID string) ([]*domain.Room, error)
+	Update(ctx context.Context, room *domain.Room) error
+	Delete(ctx context.Context, id string) error
+	AddParticipant(ctx context.Context, roomID, userID string, role string) error
+	RemoveParticipant(ctx context.Context, roomID, userID string) error
 }
 
 type MessageRepository interface {
-	Create(message *domain.Message) error
-	GetByRoomID(roomID primitive.ObjectID, limit, offset int) ([]*domain.Message, error)
-	GetRecentByRoomID(roomID primitive.ObjectID, limit int) ([]*domain.Message, error)
+	Create(ctx context.Context, message *domain.Message) error
+	GetByID(ctx context.Context, id string) (*domain.Message, error)
+	GetByRoomID(ctx context.Context, roomID string, limit, offset int) ([]*domain.Message, error)
+	GetRecentByRoomID(ctx context.Context, roomID string, limit int) ([]*domain.Message, error)
+	Update(ctx context.Context, message *domain.Message) error
+	Delete(ctx context.Context, id string) error
 }
 
 // Cache interface

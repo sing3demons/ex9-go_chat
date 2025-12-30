@@ -6,29 +6,31 @@ import (
 	"time"
 
 	"chat-backend/internal/domain"
+	"chat-backend/internal/repository"
+
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
-type MessageRepository struct {
+type messageRepository struct {
 	collection *mongo.Collection
 }
 
-func NewMessageRepository(db *Database) *MessageRepository {
-	return &MessageRepository{
+func NewMessageRepository(db *Database) repository.MessageRepository {
+	return &messageRepository{
 		collection: db.GetCollection("messages"),
 	}
 }
 
-func (r *MessageRepository) Create(message *domain.Message) error {
+func (r *messageRepository) Create(ctx context.Context, message *domain.Message) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	// Set ID if not provided
-	if message.ID.IsZero() {
-		message.ID = primitive.NewObjectID()
+	if message.ID == "" {
+		message.ID = primitive.NewObjectID().Hex()
 	}
 
 	// Set timestamp if not provided
@@ -43,18 +45,18 @@ func (r *MessageRepository) Create(message *domain.Message) error {
 
 	// Update message ID if it was generated
 	if insertedID, ok := result.InsertedID.(primitive.ObjectID); ok {
-		message.ID = insertedID
+		message.ID = insertedID.Hex()
 	}
 
 	return nil
 }
 
-func (r *MessageRepository) GetByRoomID(roomID primitive.ObjectID, limit, offset int) ([]*domain.Message, error) {
+func (r *messageRepository) GetByRoomID(ctx context.Context, roomID string, limit, offset int) ([]*domain.Message, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	filter := bson.M{"room_id": roomID}
-	
+
 	// Sort by timestamp descending (newest first), then reverse for chronological order
 	opts := options.Find().
 		SetSort(bson.D{{Key: "timestamp", Value: -1}}).
@@ -88,12 +90,12 @@ func (r *MessageRepository) GetByRoomID(roomID primitive.ObjectID, limit, offset
 	return messages, nil
 }
 
-func (r *MessageRepository) GetRecentByRoomID(roomID primitive.ObjectID, limit int) ([]*domain.Message, error) {
+func (r *messageRepository) GetRecentByRoomID(ctx context.Context, roomID string, limit int) ([]*domain.Message, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	filter := bson.M{"room_id": roomID}
-	
+
 	// Sort by timestamp descending to get most recent messages
 	opts := options.Find().
 		SetSort(bson.D{{Key: "timestamp", Value: -1}}).
@@ -126,7 +128,7 @@ func (r *MessageRepository) GetRecentByRoomID(roomID primitive.ObjectID, limit i
 	return messages, nil
 }
 
-func (r *MessageRepository) GetByID(id primitive.ObjectID) (*domain.Message, error) {
+func (r *messageRepository) GetByID(ctx context.Context, id string) (*domain.Message, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -142,7 +144,7 @@ func (r *MessageRepository) GetByID(id primitive.ObjectID) (*domain.Message, err
 	return &message, nil
 }
 
-func (r *MessageRepository) CountByRoomID(roomID primitive.ObjectID) (int64, error) {
+func (r *messageRepository) CountByRoomID(roomID string) (int64, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -155,7 +157,7 @@ func (r *MessageRepository) CountByRoomID(roomID primitive.ObjectID) (int64, err
 	return count, nil
 }
 
-func (r *MessageRepository) DeleteByID(id primitive.ObjectID) error {
+func (r *messageRepository) DeleteByID(ctx context.Context, id string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -171,7 +173,7 @@ func (r *MessageRepository) DeleteByID(id primitive.ObjectID) error {
 	return nil
 }
 
-func (r *MessageRepository) DeleteByRoomID(roomID primitive.ObjectID) error {
+func (r *messageRepository) DeleteByRoomID(ctx context.Context, roomID string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -179,6 +181,46 @@ func (r *MessageRepository) DeleteByRoomID(roomID primitive.ObjectID) error {
 	_, err := r.collection.DeleteMany(ctx, filter)
 	if err != nil {
 		return fmt.Errorf("failed to delete messages by room ID: %w", err)
+	}
+
+	return nil
+}
+func (r *messageRepository) Update(ctx context.Context, message *domain.Message) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	filter := bson.M{"_id": message.ID}
+	update := bson.M{
+		"$set": bson.M{
+			"room_id":   message.RoomID,
+			"sender_id": message.SenderID,
+			"content":   message.Content,
+			"timestamp": message.Timestamp,
+		},
+	}
+
+	result, err := r.collection.UpdateOne(ctx, filter, update)
+	if err != nil {
+		return fmt.Errorf("failed to update message: %w", err)
+	}
+
+	if result.MatchedCount == 0 {
+		return fmt.Errorf("message not found")
+	}
+
+	return nil
+}
+func (r *messageRepository) Delete(ctx context.Context, id string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	result, err := r.collection.DeleteOne(ctx, bson.M{"_id": id})
+	if err != nil {
+		return fmt.Errorf("failed to delete message: %w", err)
+	}
+
+	if result.DeletedCount == 0 {
+		return fmt.Errorf("message not found")
 	}
 
 	return nil
