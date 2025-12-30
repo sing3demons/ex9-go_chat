@@ -11,7 +11,9 @@ import (
 	"chat-backend/internal/config"
 	"chat-backend/internal/handler"
 	"chat-backend/internal/middleware"
+	"chat-backend/internal/repository"
 	repoMemory "chat-backend/internal/repository/memory"
+	repoMongoDB "chat-backend/internal/repository/mongodb"
 	"chat-backend/internal/service"
 	"chat-backend/internal/websocket"
 	"chat-backend/pkg/jwt"
@@ -54,10 +56,39 @@ func main() {
 		jwksService,
 		time.Duration(cfg.JWT.AccessTokenExpiry)*time.Minute,
 		time.Duration(cfg.JWT.RefreshTokenExpiry)*time.Hour)
-	// Initialize repositories (using memory for now)
-	userRepo := repoMemory.NewUserRepository()
-	roomRepo := repoMemory.NewRoomRepository()
-	messageRepo := repoMemory.NewMessageRepository()
+	// Initialize MongoDB database connection
+	var db *repoMongoDB.Database
+	var err error
+	
+	if cfg.Database.MongoURI != "" {
+		log.Println("Connecting to MongoDB...")
+		db, err = repoMongoDB.NewDatabase(cfg.Database.MongoURI, cfg.Database.DatabaseName)
+		if err != nil {
+			log.Printf("Failed to connect to MongoDB: %v. Falling back to memory repositories.", err)
+			db = nil
+		} else {
+			log.Println("Successfully connected to MongoDB")
+		}
+	} else {
+		log.Println("No MongoDB URI provided, using memory repositories")
+	}
+
+	// Initialize repositories (MongoDB if available, otherwise memory)
+	var userRepo repository.UserRepository
+	var roomRepo repository.RoomRepository
+	var messageRepo repository.MessageRepository
+	
+	if db != nil {
+		log.Println("Using MongoDB repositories")
+		userRepo = repoMongoDB.NewUserRepository(db)
+		roomRepo = repoMongoDB.NewRoomRepository(db)
+		messageRepo = repoMongoDB.NewMessageRepository(db)
+	} else {
+		log.Println("Using memory repositories")
+		userRepo = repoMemory.NewUserRepository()
+		roomRepo = repoMemory.NewRoomRepository()
+		messageRepo = repoMemory.NewMessageRepository()
+	}
 
 	// Initialize services
 	authService := service.NewAuthService(userRepo, cacheService, tokenService)
@@ -228,6 +259,11 @@ func main() {
 		wsHub.Stop() // Stop the WebSocket hub
 		if err := cacheService.Close(); err != nil {
 			log.Printf("Error closing cache service: %v", err)
+		}
+		if db != nil {
+			if err := db.Close(); err != nil {
+				log.Printf("Error closing MongoDB connection: %v", err)
+			}
 		}
 	}()
 

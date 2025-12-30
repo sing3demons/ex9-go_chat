@@ -63,6 +63,11 @@ func (r *RoomRepository) Create(ctx context.Context, room *domain.Room) error {
 			"joined_at": p.JoinedAt,
 		})
 	}
+	
+	// Ensure participants is always an array, never null
+	if participants == nil {
+		participants = []bson.M{}
+	}
 
 	// Convert CreatedBy to ObjectID
 	createdByObjectID, err := primitive.ObjectIDFromHex(room.CreatedBy)

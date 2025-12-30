@@ -57,4 +57,5 @@ curl -s -X GET "http://localhost:8080/rooms/$ROOM_ID/participants" \
   curl -s -X GET http://localhost:8080/users/online \
   -H "Authorization: Bearer $TOKEN" | jq
 
-  
+  curl -s -X POST -H "Content-Type: application/json" -d '{"username":"mongouser","email":"mongo@example.com","password":"Password123!"}' http://localhost:8080/auth/register | jq .
+curl -s -X POST -H "Content-Type: application/json" -d '{"email":"mongo@example.com","password":"Password123!"}' http://localhost:8080/auth/login | jq .
