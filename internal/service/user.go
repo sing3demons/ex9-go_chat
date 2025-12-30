@@ -30,7 +30,30 @@ func NewUserService(
 
 // GetProfile retrieves a user's profile by ID
 func (s *UserService) GetProfile(ctx context.Context, userID string) (*domain.User, error) {
-	// Get from database to ensure we have the latest data
+	// Try to get from cache first
+	userCacheKey := fmt.Sprintf("user_profile:%s", userID)
+	if cachedData, err := s.cacheService.Get(userCacheKey); err == nil {
+		if userData, ok := cachedData.(map[string]interface{}); ok {
+			user := &domain.User{
+				ID:       userData["id"].(string),
+				Username: userData["username"].(string),
+				Email:    userData["email"].(string),
+				IsOnline: userData["is_online"].(bool),
+			}
+			
+			// Parse timestamps
+			if createdAt, ok := userData["created_at"].(int64); ok {
+				user.CreatedAt = time.Unix(createdAt, 0)
+			}
+			if lastSeen, ok := userData["last_seen"].(int64); ok {
+				user.LastSeen = time.Unix(lastSeen, 0)
+			}
+			
+			return user, nil
+		}
+	}
+
+	// Get from database if not in cache
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get user profile: %w", err)
@@ -39,8 +62,8 @@ func (s *UserService) GetProfile(ctx context.Context, userID string) (*domain.Us
 	// Remove password hash from response
 	user.PasswordHash = ""
 
-	// Update cache with fresh data
-	s.updateUserCache(userID, user)
+	// Update cache with fresh data (cache for 5 minutes)
+	s.cacheUserProfile(userID, user, 5*time.Minute)
 
 	return user, nil
 }
@@ -203,6 +226,26 @@ func (s *UserService) updateUserCache(userID string, user *domain.User) {
 	if err := s.cacheService.HSet(userSessionKey, "data", sessionData); err != nil {
 		fmt.Printf("Warning: failed to update user cache: %v\n", err)
 	}
+}
+
+// Helper method to cache user profile data
+func (s *UserService) cacheUserProfile(userID string, user *domain.User, expiration time.Duration) {
+	userCacheKey := fmt.Sprintf("user_profile:%s", userID)
+	profileData := map[string]interface{}{
+		"id":         user.ID,
+		"username":   user.Username,
+		"email":      user.Email,
+		"is_online":  user.IsOnline,
+		"created_at": user.CreatedAt.Unix(),
+		"last_seen":  user.LastSeen.Unix(),
+	}
+	
+	if err := s.cacheService.Set(userCacheKey, profileData, expiration); err != nil {
+		fmt.Printf("Warning: failed to cache user profile: %v\n", err)
+	}
+	
+	// Also update session cache
+	s.updateUserCache(userID, user)
 }
 
 // GetUserByEmail retrieves a user by email (for internal use)

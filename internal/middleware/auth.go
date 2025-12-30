@@ -1,8 +1,10 @@
 package middleware
 
 import (
+	"crypto/subtle"
 	"net/http"
 	"strings"
+	"time"
 
 	"chat-backend/internal/service"
 
@@ -42,11 +44,27 @@ func (m *AuthMiddleware) RequireAuth() gin.HandlerFunc {
 		}
 
 		token := parts[1]
+		
+		// Basic token format validation
+		if len(token) < 10 || len(token) > 2048 {
+			c.JSON(http.StatusUnauthorized, gin.H{
+				"error": "Invalid token format",
+			})
+			c.Abort()
+			return
+		}
+
 		ctx := c.Request.Context()
 
 		// Validate token and get user
 		user, err := m.authService.ValidateToken(ctx, token)
 		if err != nil {
+			// Log suspicious activity
+			if strings.Contains(err.Error(), "malformed") {
+				// This could be an attack attempt
+				c.Header("X-Security-Alert", "malformed-token")
+			}
+			
 			c.JSON(http.StatusUnauthorized, gin.H{
 				"error": "Invalid or expired token",
 			})
@@ -54,10 +72,23 @@ func (m *AuthMiddleware) RequireAuth() gin.HandlerFunc {
 			return
 		}
 
+		// Additional security checks
+		if user == nil {
+			c.JSON(http.StatusUnauthorized, gin.H{
+				"error": "User not found",
+			})
+			c.Abort()
+			return
+		}
+
+		// Check if user account is active (placeholder for future implementation)
+		// In a real system, you might check if user is banned, suspended, etc.
+
 		// Set user information in context
 		c.Set("user", user)
 		c.Set("user_id", user.ID)
 		c.Set("username", user.Username)
+		c.Set("auth_time", time.Now())
 
 		c.Next()
 	}
@@ -80,15 +111,23 @@ func (m *AuthMiddleware) OptionalAuth() gin.HandlerFunc {
 		}
 
 		token := parts[1]
+		
+		// Basic token format validation
+		if len(token) < 10 || len(token) > 2048 {
+			c.Next()
+			return
+		}
+
 		ctx := c.Request.Context()
 
 		// Try to validate token and get user
 		user, err := m.authService.ValidateToken(ctx, token)
-		if err == nil {
+		if err == nil && user != nil {
 			// Set user information in context if token is valid
 			c.Set("user", user)
 			c.Set("user_id", user.ID)
 			c.Set("username", user.Username)
+			c.Set("auth_time", time.Now())
 		}
 
 		c.Next()
@@ -188,6 +227,40 @@ func (m *AuthMiddleware) TokenRefreshMiddleware() gin.HandlerFunc {
 		// For now, we'll skip the token expiration check
 		// In a real implementation, you would parse the JWT token
 		// and check its expiration time
+		c.Next()
+	}
+}
+
+// APIKeyAuth provides API key authentication for service-to-service communication
+func (m *AuthMiddleware) APIKeyAuth(validAPIKeys []string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		apiKey := c.GetHeader("X-API-Key")
+		if apiKey == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{
+				"error": "API key required",
+			})
+			c.Abort()
+			return
+		}
+
+		// Use constant-time comparison to prevent timing attacks
+		keyValid := false
+		for _, validKey := range validAPIKeys {
+			if subtle.ConstantTimeCompare([]byte(apiKey), []byte(validKey)) == 1 {
+				keyValid = true
+				break
+			}
+		}
+
+		if !keyValid {
+			c.JSON(http.StatusUnauthorized, gin.H{
+				"error": "Invalid API key",
+			})
+			c.Abort()
+			return
+		}
+
+		c.Set("api_key_auth", true)
 		c.Next()
 	}
 }

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"chat-backend/internal/cache"
 	"chat-backend/internal/domain"
@@ -131,6 +132,32 @@ func (s *MessageService) GetRoomMessages(ctx context.Context, roomID string, lim
 	}
 
 	return messages, nil
+}
+
+// GetRoomMessagesWithCursor retrieves messages from a room using cursor-based pagination for better performance
+func (s *MessageService) GetRoomMessagesWithCursor(ctx context.Context, roomID string, limit int, cursor *time.Time) ([]*domain.Message, *time.Time, error) {
+	// Verify room exists
+	_, err := s.roomRepo.GetByID(ctx, roomID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("room not found: %w", err)
+	}
+
+	// Set default limit if not provided
+	if limit <= 0 {
+		limit = 50
+	}
+
+	// Ensure limit doesn't exceed maximum
+	if limit > 100 {
+		limit = 100
+	}
+
+	messages, nextCursor, err := s.messageRepo.GetByRoomIDWithCursor(ctx, roomID, limit, cursor)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get room messages with cursor: %w", err)
+	}
+
+	return messages, nextCursor, nil
 }
 
 // GetRecentRoomMessages retrieves the most recent messages from a room
@@ -324,20 +351,20 @@ func (s *MessageService) SearchMessages(ctx context.Context, roomID, query strin
 		if len(matchingMessages) >= limit {
 			break
 		}
-		
+
 		// Convert to lowercase for case-insensitive search
 		content := message.Content
 		searchQuery := query
-		
+
 		// Simple contains check (in a real implementation, you'd use proper text search)
 		if len(content) >= len(searchQuery) {
 			found := false
 			for i := 0; i <= len(content)-len(searchQuery); i++ {
 				match := true
 				for j := 0; j < len(searchQuery); j++ {
-					if content[i+j] != searchQuery[j] && 
-					   content[i+j] != searchQuery[j]+32 && // simple case conversion
-					   content[i+j] != searchQuery[j]-32 {
+					if content[i+j] != searchQuery[j] &&
+						content[i+j] != searchQuery[j]+32 && // simple case conversion
+						content[i+j] != searchQuery[j]-32 {
 						match = false
 						break
 					}

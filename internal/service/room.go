@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"chat-backend/internal/cache"
 	"chat-backend/internal/domain"
@@ -55,14 +56,40 @@ func (s *RoomService) CreateRoom(ctx context.Context, creatorID string, data dom
 		fmt.Printf("Warning: failed to cache room participants: %v\n", err)
 	}
 
+	// Cache room metadata
+	roomCacheKey := fmt.Sprintf("room_metadata:%s", room.ID)
+	if err := s.cacheService.Set(roomCacheKey, room, 10*time.Minute); err != nil {
+		fmt.Printf("Warning: failed to cache room metadata: %v\n", err)
+	}
+
+	// Invalidate user rooms cache
+	userRoomsCacheKey := fmt.Sprintf("user_rooms:%s", creatorID)
+	if err := s.cacheService.Delete(userRoomsCacheKey); err != nil {
+		fmt.Printf("Warning: failed to invalidate user rooms cache: %v\n", err)
+	}
+
 	return room, nil
 }
 
 // GetRoom retrieves a room by ID
 func (s *RoomService) GetRoom(ctx context.Context, roomID string) (*domain.Room, error) {
+	// Try to get from cache first
+	roomCacheKey := fmt.Sprintf("room_metadata:%s", roomID)
+	if cachedData, err := s.cacheService.Get(roomCacheKey); err == nil {
+		if roomData, ok := cachedData.(*domain.Room); ok {
+			return roomData, nil
+		}
+	}
+
+	// Get from database if not in cache
 	room, err := s.roomRepo.GetByID(ctx, roomID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get room: %w", err)
+	}
+
+	// Cache room metadata for 10 minutes
+	if err := s.cacheService.Set(roomCacheKey, room, 10*time.Minute); err != nil {
+		fmt.Printf("Warning: failed to cache room metadata: %v\n", err)
 	}
 
 	return room, nil
@@ -70,9 +97,23 @@ func (s *RoomService) GetRoom(ctx context.Context, roomID string) (*domain.Room,
 
 // GetUserRooms retrieves all rooms a user is participating in
 func (s *RoomService) GetUserRooms(ctx context.Context, userID string) ([]*domain.Room, error) {
+	// Try to get from cache first
+	userRoomsCacheKey := fmt.Sprintf("user_rooms:%s", userID)
+	if cachedData, err := s.cacheService.Get(userRoomsCacheKey); err == nil {
+		if roomsData, ok := cachedData.([]*domain.Room); ok {
+			return roomsData, nil
+		}
+	}
+
+	// Get from database if not in cache
 	rooms, err := s.roomRepo.GetByUserID(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get user rooms: %w", err)
+	}
+
+	// Cache user rooms for 5 minutes
+	if err := s.cacheService.Set(userRoomsCacheKey, rooms, 5*time.Minute); err != nil {
+		fmt.Printf("Warning: failed to cache user rooms: %v\n", err)
 	}
 
 	return rooms, nil
@@ -106,6 +147,18 @@ func (s *RoomService) JoinRoom(ctx context.Context, roomID, userID string) error
 	roomParticipantsKey := fmt.Sprintf("room_participants:%s", roomID)
 	if err := s.cacheService.SAdd(roomParticipantsKey, userID); err != nil {
 		fmt.Printf("Warning: failed to update room participants cache: %v\n", err)
+	}
+
+	// Invalidate room metadata cache
+	roomCacheKey := fmt.Sprintf("room_metadata:%s", roomID)
+	if err := s.cacheService.Delete(roomCacheKey); err != nil {
+		fmt.Printf("Warning: failed to invalidate room metadata cache: %v\n", err)
+	}
+
+	// Invalidate user rooms cache
+	userRoomsCacheKey := fmt.Sprintf("user_rooms:%s", userID)
+	if err := s.cacheService.Delete(userRoomsCacheKey); err != nil {
+		fmt.Printf("Warning: failed to invalidate user rooms cache: %v\n", err)
 	}
 
 	// Broadcast user joined event
@@ -447,14 +500,14 @@ func (s *RoomService) GetRoomStats(ctx context.Context, roomID string) (map[stri
 	}
 
 	stats := map[string]interface{}{
-		"room_id":          room.ID,
-		"name":             room.Name,
-		"created_at":       room.CreatedAt,
-		"is_muted":         room.IsMuted,
+		"room_id":            room.ID,
+		"name":               room.Name,
+		"created_at":         room.CreatedAt,
+		"is_muted":           room.IsMuted,
 		"total_participants": len(room.Participants),
-		"member_count":     memberCount,
-		"moderator_count":  moderatorCount,
-		"created_by":       room.CreatedBy,
+		"member_count":       memberCount,
+		"moderator_count":    moderatorCount,
+		"created_by":         room.CreatedBy,
 	}
 
 	return stats, nil

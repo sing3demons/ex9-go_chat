@@ -87,15 +87,25 @@ func main() {
 	// Initialize Gin router
 	r := gin.Default()
 
-	// Security headers middleware
+	// Security headers middleware (must be first)
 	r.Use(middleware.APISecurityHeaders())
+
+	// Input validation middleware
+	r.Use(middleware.InputValidation())
+	r.Use(middleware.ContentTypeValidation())
+
+	// Host validation (configure allowed hosts)
+	allowedHosts := []string{"localhost", "127.0.0.1", "localhost:8080", "127.0.0.1:8080", cfg.Server.Host}
+	if len(allowedHosts) > 0 {
+		r.Use(middleware.HostValidation(allowedHosts))
+	}
 
 	// Enhanced CORS middleware
 	corsConfig := middleware.CORSConfig{
-		AllowOrigins:     []string{"http://localhost:3000", "http://localhost:5173", "*"}, // Allow common frontend dev ports
+		AllowOrigins:     []string{"http://localhost:3000", "http://localhost:5173"}, // Remove wildcard for security
 		AllowMethods:     []string{"GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"},
 		AllowHeaders:     []string{"Origin", "Content-Type", "Authorization", "Accept", "X-Requested-With"},
-		ExposeHeaders:    []string{"X-Token-Refresh-Suggested"},
+		ExposeHeaders:    []string{"X-Token-Refresh-Suggested", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset"},
 		AllowCredentials: false,
 		MaxAge:           12 * 60 * 60, // 12 hours
 	}
@@ -174,6 +184,7 @@ func main() {
 		// Message routes within rooms - using same parameter name :id for room
 		rooms.POST("/:id/messages", messageHandler.SendMessage)
 		rooms.GET("/:id/messages", messageHandler.GetRoomMessages)
+		rooms.GET("/:id/messages/cursor", messageHandler.GetRoomMessagesWithCursor)
 		rooms.GET("/:id/messages/recent", messageHandler.GetRecentRoomMessages)
 		rooms.GET("/:id/messages/search", messageHandler.SearchMessages)
 		rooms.GET("/:id/messages/stats", messageHandler.GetMessageStats)
@@ -190,20 +201,23 @@ func main() {
 		messages.DELETE("/:id", messageHandler.DeleteMessage)
 	}
 
-	// Admin routes (for testing and administration)
-	admin := r.Group("/admin")
-	admin.Use(authMiddleware.AdminOnly()) // Require admin privileges
-	{
-		admin.POST("/rotate-keys", jwksHandler.RotateKeys)
-		// Future admin endpoints can be added here
-	}
-
 	// WebSocket routes
 	ws := r.Group("/ws")
+	ws.Use(middleware.WebSocketSecurityHeaders())
+	ws.Use(middleware.WebSocketRateLimit())
 	{
 		ws.GET("/connect", wsHandler.HandleWebSocket)
 		ws.GET("/online", wsHandler.GetOnlineUsers)
 		ws.GET("/rooms/:id/stats", wsHandler.GetRoomStats)
+	}
+
+	// Admin routes (for testing and administration)
+	admin := r.Group("/admin")
+	admin.Use(authMiddleware.AdminOnly()) // Require admin privileges
+	admin.Use(middleware.AdminRateLimit()) // Admin-specific rate limiting
+	{
+		admin.POST("/rotate-keys", jwksHandler.RotateKeys)
+		// Future admin endpoints can be added here
 	}
 
 	// Graceful shutdown

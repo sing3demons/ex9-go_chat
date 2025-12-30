@@ -93,17 +93,20 @@ func (h *Hub) Stop() {
 
 // registerClient registers a new client
 func (h *Hub) registerClient(client *Client) {
-	h.mutex.Lock()
-	defer h.mutex.Unlock()
-
 	userID := client.GetUserID()
-	wasOffline := len(h.userClients[userID]) == 0
+	var wasOffline bool
+	var onlineMessage *Message
+
+	// Critical section - minimize time holding the lock
+	h.mutex.Lock()
+	wasOffline = len(h.userClients[userID]) == 0
 
 	// Add to clients map
 	h.clients[client] = true
 
 	// Add to user clients map
 	h.userClients[userID] = append(h.userClients[userID], client)
+	h.mutex.Unlock()
 
 	// Set user online status if this is their first connection
 	if wasOffline {
@@ -113,8 +116,8 @@ func (h *Hub) registerClient(client *Client) {
 			}
 		}()
 
-		// Broadcast user online status
-		onlineMessage := &Message{
+		// Prepare broadcast message (outside mutex)
+		onlineMessage = &Message{
 			Type: "user_status",
 			Data: map[string]interface{}{
 				"user_id":   userID,
@@ -124,7 +127,6 @@ func (h *Hub) registerClient(client *Client) {
 			UserID:    userID,
 			Timestamp: time.Now(),
 		}
-		h.broadcast <- onlineMessage
 	}
 
 	// Send welcome message
@@ -139,17 +141,22 @@ func (h *Hub) registerClient(client *Client) {
 	}
 	client.SendMessage(welcomeMessage)
 
+	// Broadcast user online status (outside mutex to avoid deadlock)
+	if onlineMessage != nil {
+		h.broadcast <- onlineMessage
+	}
+
 	log.Printf("Client registered: %s (%s)", client.GetUsername(), userID)
 }
 
 // unregisterClient unregisters a client
 func (h *Hub) unregisterClient(client *Client) {
+	userID := client.GetUserID()
+	var offlineMessage *Message
+	var stopTypingMessages []*Message
+
 	h.mutex.Lock()
-	defer h.mutex.Unlock()
-
 	if _, ok := h.clients[client]; ok {
-		userID := client.GetUserID()
-
 		// Clean up typing indicators for this user
 		for roomID, roomTyping := range h.typingIndicators {
 			if timer, exists := roomTyping[userID]; exists {
@@ -159,7 +166,7 @@ func (h *Hub) unregisterClient(client *Client) {
 					delete(h.typingIndicators, roomID)
 				}
 
-				// Broadcast typing stopped for this user
+				// Prepare typing stopped message
 				stopTypingMessage := &Message{
 					Type: "typing_indicator",
 					Data: map[string]interface{}{
@@ -171,15 +178,7 @@ func (h *Hub) unregisterClient(client *Client) {
 					UserID:    userID,
 					Timestamp: time.Now(),
 				}
-				
-				// Broadcast to room participants (except the disconnected client)
-				if roomClients, exists := h.roomClients[roomID]; exists {
-					for roomClient := range roomClients {
-						if roomClient != client {
-							roomClient.SendMessage(stopTypingMessage)
-						}
-					}
-				}
+				stopTypingMessages = append(stopTypingMessages, stopTypingMessage)
 			}
 		}
 
@@ -195,7 +194,7 @@ func (h *Hub) unregisterClient(client *Client) {
 			}
 		}
 
-		// If no more clients for this user, set offline
+		// If no more clients for this user, prepare offline message
 		if len(h.userClients[userID]) == 0 {
 			delete(h.userClients, userID)
 			go func() {
@@ -204,8 +203,8 @@ func (h *Hub) unregisterClient(client *Client) {
 				}
 			}()
 
-			// Broadcast user offline status
-			offlineMessage := &Message{
+			// Prepare broadcast user offline status
+			offlineMessage = &Message{
 				Type: "user_status",
 				Data: map[string]interface{}{
 					"user_id":   userID,
@@ -215,7 +214,6 @@ func (h *Hub) unregisterClient(client *Client) {
 				UserID:    userID,
 				Timestamp: time.Now(),
 			}
-			h.broadcast <- offlineMessage
 		}
 
 		// Remove from all room clients
@@ -227,12 +225,31 @@ func (h *Hub) unregisterClient(client *Client) {
 				}
 			}
 		}
-
-		// Close the client
-		client.Close()
-
-		log.Printf("Client unregistered: %s (%s)", client.GetUsername(), userID)
 	}
+	h.mutex.Unlock()
+
+	// Send typing stopped messages to room participants (outside mutex)
+	for _, stopTypingMessage := range stopTypingMessages {
+		h.mutex.RLock()
+		if roomClients, exists := h.roomClients[stopTypingMessage.RoomID]; exists {
+			for roomClient := range roomClients {
+				if roomClient != client {
+					roomClient.SendMessage(stopTypingMessage)
+				}
+			}
+		}
+		h.mutex.RUnlock()
+	}
+
+	// Broadcast user offline status (outside mutex to avoid deadlock)
+	if offlineMessage != nil {
+		h.broadcast <- offlineMessage
+	}
+
+	// Close the client
+	client.Close()
+
+	log.Printf("Client unregistered: %s (%s)", client.GetUsername(), userID)
 }
 
 // broadcastMessage broadcasts a message to relevant clients

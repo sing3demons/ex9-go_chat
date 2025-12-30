@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"time"
 
 	"chat-backend/internal/cache"
 	"chat-backend/internal/domain"
@@ -32,6 +33,7 @@ type MessageRepository interface {
 	Create(ctx context.Context, message *domain.Message) error
 	GetByID(ctx context.Context, id string) (*domain.Message, error)
 	GetByRoomID(ctx context.Context, roomID string, limit, offset int) ([]*domain.Message, error)
+	GetByRoomIDWithCursor(ctx context.Context, roomID string, limit int, cursor *time.Time) ([]*domain.Message, *time.Time, error)
 	GetRecentByRoomID(ctx context.Context, roomID string, limit int) ([]*domain.Message, error)
 	Update(ctx context.Context, message *domain.Message) error
 	Delete(ctx context.Context, id string) error

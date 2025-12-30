@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"time"
 
 	"chat-backend/internal/domain"
 	"chat-backend/internal/repository"
@@ -148,4 +149,42 @@ func (r *MessageRepository) Delete(ctx context.Context, id string) error {
 
 	delete(r.messages, id)
 	return nil
+}
+
+// GetByRoomIDWithCursor retrieves messages from a room using cursor-based pagination for better performance
+func (r *MessageRepository) GetByRoomIDWithCursor(ctx context.Context, roomID string, limit int, cursor *time.Time) ([]*domain.Message, *time.Time, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	var roomMessages []*domain.Message
+
+	// Collect all messages for the room
+	for _, message := range r.messages {
+		if message.RoomID == roomID {
+			// Apply cursor filter if provided
+			if cursor == nil || message.Timestamp.Before(*cursor) {
+				messageCopy := *message
+				roomMessages = append(roomMessages, &messageCopy)
+			}
+		}
+	}
+
+	// Sort by timestamp descending (newest first)
+	sort.Slice(roomMessages, func(i, j int) bool {
+		return roomMessages[i].Timestamp.After(roomMessages[j].Timestamp)
+	})
+
+	// Determine next cursor and trim if needed
+	var nextCursor *time.Time
+	if len(roomMessages) > limit {
+		nextCursor = &roomMessages[limit-1].Timestamp
+		roomMessages = roomMessages[:limit]
+	}
+
+	// Reverse to get chronological order (oldest first)
+	for i, j := 0, len(roomMessages)-1; i < j; i, j = i+1, j-1 {
+		roomMessages[i], roomMessages[j] = roomMessages[j], roomMessages[i]
+	}
+
+	return roomMessages, nextCursor, nil
 }

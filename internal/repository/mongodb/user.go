@@ -11,6 +11,7 @@ import (
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
 type userMongoRepository struct {
@@ -18,9 +19,14 @@ type userMongoRepository struct {
 }
 
 func NewUserRepository(db *Database) repository.UserRepository {
-	return &userMongoRepository{
+	repo := &userMongoRepository{
 		collection: db.GetCollection("users"),
 	}
+	
+	// Create indexes for performance optimization
+	repo.createIndexes()
+	
+	return repo
 }
 
 func (r *userMongoRepository) Create(ctx context.Context, user *domain.User) error {
@@ -226,4 +232,52 @@ func (r *userMongoRepository) SetOnlineStatus(ctx context.Context, userID string
 	}
 
 	return nil
+}
+// createIndexes creates database indexes for performance optimization
+func (r *userMongoRepository) createIndexes() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// Index for email (unique)
+	emailIndex := mongo.IndexModel{
+		Keys:    bson.D{{Key: "email", Value: 1}},
+		Options: options.Index().SetUnique(true),
+	}
+
+	// Index for username (unique)
+	usernameIndex := mongo.IndexModel{
+		Keys:    bson.D{{Key: "username", Value: 1}},
+		Options: options.Index().SetUnique(true),
+	}
+
+	// Index for online status queries
+	onlineIndex := mongo.IndexModel{
+		Keys: bson.D{{Key: "is_online", Value: 1}},
+	}
+
+	// Index for last_seen queries
+	lastSeenIndex := mongo.IndexModel{
+		Keys: bson.D{{Key: "last_seen", Value: -1}},
+	}
+
+	// Compound index for online status and last seen
+	compoundIndex := mongo.IndexModel{
+		Keys: bson.D{
+			{Key: "is_online", Value: 1},
+			{Key: "last_seen", Value: -1},
+		},
+	}
+
+	indexes := []mongo.IndexModel{
+		emailIndex,
+		usernameIndex,
+		onlineIndex,
+		lastSeenIndex,
+		compoundIndex,
+	}
+
+	_, err := r.collection.Indexes().CreateMany(ctx, indexes)
+	if err != nil {
+		fmt.Printf("Warning: failed to create user indexes: %v\n", err)
+	}
 }

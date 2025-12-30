@@ -19,9 +19,14 @@ type RoomRepository struct {
 }
 
 func NewRoomRepository(db *Database) repository.RoomRepository {
-	return &RoomRepository{
+	repo := &RoomRepository{
 		collection: db.GetCollection("rooms"),
 	}
+	
+	// Create indexes for performance optimization
+	repo.createIndexes()
+	
+	return repo
 }
 
 func (r *RoomRepository) Create(ctx context.Context, room *domain.Room) error {
@@ -343,4 +348,50 @@ func (r *RoomRepository) RemoveParticipant(ctx context.Context, roomID, userID s
 	}
 
 	return nil
+}
+// createIndexes creates database indexes for performance optimization
+func (r *RoomRepository) createIndexes() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// Index for created_by queries
+	createdByIndex := mongo.IndexModel{
+		Keys: bson.D{{Key: "created_by", Value: 1}},
+	}
+
+	// Index for participants.user_id queries (for finding user's rooms)
+	participantsIndex := mongo.IndexModel{
+		Keys: bson.D{{Key: "participants.user_id", Value: 1}},
+	}
+
+	// Index for created_at (for sorting)
+	createdAtIndex := mongo.IndexModel{
+		Keys: bson.D{{Key: "created_at", Value: -1}},
+	}
+
+	// Index for room name (for searching)
+	nameIndex := mongo.IndexModel{
+		Keys: bson.D{{Key: "name", Value: 1}},
+	}
+
+	// Compound index for user rooms with sorting
+	userRoomsIndex := mongo.IndexModel{
+		Keys: bson.D{
+			{Key: "participants.user_id", Value: 1},
+			{Key: "created_at", Value: -1},
+		},
+	}
+
+	indexes := []mongo.IndexModel{
+		createdByIndex,
+		participantsIndex,
+		createdAtIndex,
+		nameIndex,
+		userRoomsIndex,
+	}
+
+	_, err := r.collection.Indexes().CreateMany(ctx, indexes)
+	if err != nil {
+		fmt.Printf("Warning: failed to create room indexes: %v\n", err)
+	}
 }

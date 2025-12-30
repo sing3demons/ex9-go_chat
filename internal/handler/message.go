@@ -3,6 +3,7 @@ package handler
 import (
 	"net/http"
 	"strconv"
+	"time"
 
 	"chat-backend/internal/domain"
 	"chat-backend/internal/service"
@@ -155,6 +156,61 @@ func (h *MessageHandler) GetRoomMessages(c *gin.Context) {
 		"limit":    limit,
 		"offset":   offset,
 	})
+}
+
+// GetRoomMessagesWithCursor gets messages from a room using cursor-based pagination for better performance
+func (h *MessageHandler) GetRoomMessagesWithCursor(c *gin.Context) {
+	roomID := c.Param("id")
+	if roomID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "Room ID is required",
+		})
+		return
+	}
+
+	// Parse pagination parameters
+	limitStr := c.DefaultQuery("limit", "50")
+	cursorStr := c.Query("cursor")
+
+	limit, err := strconv.Atoi(limitStr)
+	if err != nil || limit <= 0 {
+		limit = 50
+	}
+
+	var cursor *time.Time
+	if cursorStr != "" {
+		if parsedTime, err := time.Parse(time.RFC3339, cursorStr); err == nil {
+			cursor = &parsedTime
+		} else {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": "Invalid cursor format, expected RFC3339",
+			})
+			return
+		}
+	}
+
+	messages, nextCursor, err := h.messageService.GetRoomMessagesWithCursor(c.Request.Context(), roomID, limit, cursor)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{
+			"error": err.Error(),
+		})
+		return
+	}
+
+	response := gin.H{
+		"messages": messages,
+		"count":    len(messages),
+		"limit":    limit,
+	}
+
+	if nextCursor != nil {
+		response["next_cursor"] = nextCursor.Format(time.RFC3339)
+		response["has_more"] = true
+	} else {
+		response["has_more"] = false
+	}
+
+	c.JSON(http.StatusOK, response)
 }
 
 // GetRecentRoomMessages gets recent messages from a room

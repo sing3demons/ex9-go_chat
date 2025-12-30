@@ -7,6 +7,8 @@ import (
 	"sync"
 
 	"chat-backend/internal/domain"
+	"chat-backend/internal/repository"
+
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
@@ -17,7 +19,7 @@ type UserRepository struct {
 	mu        sync.RWMutex
 }
 
-func NewUserRepository() *UserRepository {
+func NewUserRepository() repository.UserRepository {
 	return &UserRepository{
 		users:     make(map[string]*domain.User),
 		emails:    make(map[string]string),
