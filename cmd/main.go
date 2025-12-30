@@ -57,14 +57,23 @@ func main() {
 
 	// Initialize repositories (using memory for now)
 	userRepo := repoMemory.NewUserRepository()
+	roomRepo := repoMemory.NewRoomRepository()
+	messageRepo := repoMemory.NewMessageRepository()
 
 	// Initialize services
 	authService := service.NewAuthService(userRepo, cacheService, tokenService)
-	// userService := service.NewUserService(userRepo, cacheService, authService) // TODO: Use when implementing user handlers
+	sessionService := service.NewSessionService(cacheService)
+	realtimeService := service.NewRealtimeService(cacheService)
+	userService := service.NewUserService(userRepo, cacheService, authService)
+	roomService := service.NewRoomService(roomRepo, userRepo, cacheService, sessionService, realtimeService)
+	// messageService will be used in task 7.3 for message handlers
+	_ = service.NewMessageService(messageRepo, roomRepo, userRepo, cacheService, realtimeService)
 
 	// Initialize handlers
 	authHandler := handler.NewAuthHandler(authService)
 	jwksHandler := handler.NewJWKSHandler(jwksService)
+	userHandler := handler.NewUserHandler(userService)
+	roomHandler := handler.NewRoomHandler(roomService)
 
 	// Initialize middleware
 	authMiddleware := middleware.NewAuthMiddleware(authService)
@@ -113,6 +122,39 @@ func main() {
 		authProtected.POST("/logout", authHandler.Logout)
 		authProtected.GET("/profile", authHandler.GetProfile)
 		authProtected.POST("/revoke-all", authHandler.RevokeAllTokens)
+	}
+
+	// User routes (protected)
+	users := r.Group("/users")
+	users.Use(authMiddleware.RequireAuth())
+	{
+		users.GET("/profile", userHandler.GetProfile)
+		users.PUT("/profile", userHandler.UpdateProfile)
+		users.GET("/online", userHandler.GetOnlineUsers)
+		users.PUT("/status", userHandler.UpdateOnlineStatus)
+		users.PUT("/last-seen", userHandler.UpdateLastSeen)
+		users.GET("/:id", userHandler.GetUserByID)
+		users.GET("/:id/stats", userHandler.GetUserStats)
+	}
+
+	// Room routes (protected)
+	rooms := r.Group("/rooms")
+	rooms.Use(authMiddleware.RequireAuth())
+	{
+		rooms.POST("/", roomHandler.CreateRoom)
+		rooms.GET("/", roomHandler.GetUserRooms)
+		rooms.GET("/:id", roomHandler.GetRoom)
+		rooms.PUT("/:id", roomHandler.UpdateRoom)
+		rooms.DELETE("/:id", roomHandler.DeleteRoom)
+		rooms.POST("/:id/join", roomHandler.JoinRoom)
+		rooms.POST("/:id/leave", roomHandler.LeaveRoom)
+		rooms.GET("/:id/participants", roomHandler.GetRoomParticipants)
+		rooms.POST("/:id/kick", roomHandler.KickUser)
+		rooms.POST("/:id/mute", roomHandler.MuteRoom)
+		rooms.POST("/:id/unmute", roomHandler.UnmuteRoom)
+		rooms.POST("/:id/promote", roomHandler.PromoteToModerator)
+		rooms.POST("/:id/demote", roomHandler.DemoteFromModerator)
+		rooms.GET("/:id/stats", roomHandler.GetRoomStats)
 	}
 
 	// Admin routes (for testing)
