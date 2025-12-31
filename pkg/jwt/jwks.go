@@ -1,6 +1,7 @@
 package jwt
 
 import (
+	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -13,14 +14,17 @@ import (
 
 	"chat-backend/internal/cache"
 	"chat-backend/internal/domain"
+	"chat-backend/internal/repository"
+
 	"github.com/golang-jwt/jwt/v5"
 )
 
 type JWKSService struct {
-	currentKeyID string
-	keys         map[string]*rsa.PrivateKey
-	publicKeys   map[string]*rsa.PublicKey
-	cacheService cache.CacheService // เพิ่ม cache service สำหรับ persistent storage
+	currentKeyID         string
+	keys                 map[string]*rsa.PrivateKey
+	publicKeys           map[string]*rsa.PublicKey
+	cacheService         cache.CacheService // เพิ่ม cache service สำหรับ persistent storage
+	signingKeyRepository repository.ISigningKeyRepository
 }
 
 // StoredKey represents a key stored in persistent storage
@@ -34,14 +38,124 @@ type StoredKey struct {
 
 type JWK struct {
 	Kty string `json:"kty"`
-	Use string `json:"use"`
-	Kid string `json:"kid"`
-	N   string `json:"n"`
-	E   string `json:"e"`
+	Use string `json:"use,omitempty"`
+	Alg string `json:"alg,omitempty"`
+	Kid string `json:"kid,omitempty"`
+
+	// RSA
+	N string `json:"n,omitempty"`
+	E string `json:"e,omitempty"`
+
+	// EC
+	Crv string `json:"crv,omitempty"`
+	X   string `json:"x,omitempty"`
+	Y   string `json:"y,omitempty"`
 }
 
 type JWKSet struct {
 	Keys []JWK `json:"keys"`
+}
+
+func NewJWKSServices(repo repository.ISigningKeyRepository, cacheService cache.CacheService) *JWKSService {
+	svc := &JWKSService{
+		signingKeyRepository: repo,
+		keys:                 make(map[string]*rsa.PrivateKey),
+		publicKeys:           make(map[string]*rsa.PublicKey),
+		cacheService:         cacheService,
+	}
+
+	signingKeys, err := svc.signingKeyRepository.Find()
+	if err != nil || len(signingKeys) == 0 {
+		// No existing keys, generate new one
+		svc.generateKeyPair()
+	} else {
+		// Load existing keys
+		for _, sk := range signingKeys {
+			privateKey, err := ParsePrivateKeyFromPEM(sk.PrivateKey)
+			if err != nil {
+				continue
+			}
+			publicKey, err := ParsePublicKeyFromPEM(sk.PublicKey)
+			if err != nil {
+				continue
+			}
+
+			rsaPrivateKey, ok := privateKey.(*rsa.PrivateKey)
+			if !ok {
+				continue
+			}
+			rsaPublicKey, ok := publicKey.(*rsa.PublicKey)
+			if !ok {
+				continue
+			}
+
+			svc.keys[sk.KID] = rsaPrivateKey
+			svc.publicKeys[sk.KID] = rsaPublicKey
+
+			// Set current key ID to the most recently created active key
+			if sk.Active {
+				if svc.currentKeyID == "" || sk.CreatedAt.After(sk.CreatedAt) {
+					svc.currentKeyID = sk.KID
+				}
+			}
+
+		}
+	}
+	return svc
+}
+func b64(data []byte) string {
+	return base64.RawURLEncoding.EncodeToString(data)
+}
+func RSAJWK(kid, alg string, pub *rsa.PublicKey) JWK {
+	return JWK{
+		Kty: "RSA",
+		Use: "sig",
+		Alg: string(alg),
+		Kid: kid,
+		N:   b64(pub.N.Bytes()),
+		E:   b64(big.NewInt(int64(pub.E)).Bytes()),
+	}
+}
+func ECJWK(kid, alg string, pub *ecdsa.PublicKey) JWK {
+	return JWK{
+		Kty: "EC",
+		Use: "sig",
+		Alg: string(alg),
+		Kid: kid,
+		Crv: "P-256",
+		X:   b64(pub.X.Bytes()),
+		Y:   b64(pub.Y.Bytes()),
+	}
+}
+
+func ParsePrivateKeyFromPEM(pemData string) (any, error) {
+	block, _ := pem.Decode([]byte(pemData))
+	if block == nil {
+		return nil, fmt.Errorf("invalid PEM")
+	}
+
+	switch block.Type {
+
+	case "RSA PRIVATE KEY":
+		return x509.ParsePKCS1PrivateKey(block.Bytes)
+
+	case "EC PRIVATE KEY":
+		return x509.ParseECPrivateKey(block.Bytes)
+
+	case "PRIVATE KEY":
+		return x509.ParsePKCS8PrivateKey(block.Bytes)
+
+	default:
+		return nil, fmt.Errorf("unsupported key type: %s", block.Type)
+	}
+}
+func ParsePublicKeyFromPEM(pemData string) (any, error) {
+	block, _ := pem.Decode([]byte(pemData))
+	if block == nil {
+		return nil, fmt.Errorf("invalid PEM")
+	}
+
+	return x509.ParsePKIXPublicKey(block.Bytes)
 }
 
 func NewJWKSService() *JWKSService {
@@ -54,13 +168,13 @@ func NewJWKSServiceWithCache(cacheService cache.CacheService) *JWKSService {
 		publicKeys:   make(map[string]*rsa.PublicKey),
 		cacheService: cacheService,
 	}
-	
+
 	// Load existing keys from storage หรือ generate ใหม่
 	if err := service.loadOrGenerateKeys(); err != nil {
 		// Fallback to memory-only mode
 		service.generateKeyPair()
 	}
-	
+
 	return service
 }
 
@@ -183,15 +297,15 @@ func (j *JWKSService) generateKeyPair() error {
 	if err != nil {
 		return fmt.Errorf("failed to generate RSA key: %w", err)
 	}
-	
+
 	// Generate unique key ID with nanoseconds for uniqueness
 	keyID := fmt.Sprintf("key-%d", time.Now().UnixNano())
-	
+
 	// Store keys in memory
 	j.keys[keyID] = privateKey
 	j.publicKeys[keyID] = &privateKey.PublicKey
 	j.currentKeyID = keyID
-	
+
 	return nil
 }
 
@@ -199,7 +313,7 @@ func (j *JWKSService) storeKeyPair(keyID string) error {
 	if j.cacheService == nil {
 		return nil // No persistent storage
 	}
-	
+
 	privateKey := j.keys[keyID]
 	publicKey := j.publicKeys[keyID]
 
@@ -317,12 +431,12 @@ func (j *JWKSService) GetPublicKeys() (map[string]interface{}, error) {
 	jwks := JWKSet{
 		Keys: make([]JWK, 0, len(j.publicKeys)),
 	}
-	
+
 	for keyID, publicKey := range j.publicKeys {
 		// Convert public key to JWK format
 		n := base64.RawURLEncoding.EncodeToString(publicKey.N.Bytes())
 		e := base64.RawURLEncoding.EncodeToString(big.NewInt(int64(publicKey.E)).Bytes())
-		
+
 		jwk := JWK{
 			Kty: "RSA",
 			Use: "sig",
@@ -330,14 +444,14 @@ func (j *JWKSService) GetPublicKeys() (map[string]interface{}, error) {
 			N:   n,
 			E:   e,
 		}
-		
+
 		jwks.Keys = append(jwks.Keys, jwk)
 	}
-	
+
 	// Convert to map for JSON response
 	result := make(map[string]interface{})
 	result["keys"] = jwks.Keys
-	
+
 	return result, nil
 }
 
@@ -345,12 +459,12 @@ func (j *JWKSService) GetPrivateKey(keyID string) (interface{}, error) {
 	if keyID == "" {
 		keyID = j.currentKeyID
 	}
-	
+
 	privateKey, exists := j.keys[keyID]
 	if !exists {
 		return nil, fmt.Errorf("key not found: %s", keyID)
 	}
-	
+
 	return privateKey, nil
 }
 
@@ -364,19 +478,19 @@ func (j *JWKSService) RotateKeys() error {
 	if err := j.generateKeyPair(); err != nil {
 		return fmt.Errorf("failed to rotate keys: %w", err)
 	}
-	
+
 	// Store new key to persistent storage
 	if j.cacheService != nil {
 		if err := j.storeKeyPair(j.currentKeyID); err != nil {
 			return fmt.Errorf("failed to store rotated key: %w", err)
 		}
 	}
-	
+
 	// Log the rotation
 	if oldKeyID != j.currentKeyID {
 		// Successfully rotated to new key
 	}
-	
+
 	return nil
 }
 
@@ -399,7 +513,7 @@ func (j *JWKSService) CleanupOldKeys(maxAge time.Duration) error {
 		if !ok {
 			continue
 		}
-		
+
 		if keyID == j.currentKeyID {
 			continue // Don't delete current key
 		}
@@ -424,7 +538,7 @@ func (j *JWKSService) CleanupOldKeys(maxAge time.Duration) error {
 		if storedKey.CreatedAt.Before(cutoffTime) {
 			j.cacheService.Delete(fmt.Sprintf("jwks:key:%s", keyID))
 			j.cacheService.SRem("jwks:key_ids", keyID)
-			
+
 			// Remove from memory
 			delete(j.keys, keyID)
 			delete(j.publicKeys, keyID)
@@ -440,21 +554,21 @@ func (j *JWKSService) ValidateToken(tokenString string) (*jwt.Token, error) {
 		if _, ok := token.Method.(*jwt.SigningMethodRSA); !ok {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
 		}
-		
+
 		// Get key ID from token header
 		keyID, ok := token.Header["kid"].(string)
 		if !ok {
 			return nil, fmt.Errorf("missing key ID in token header")
 		}
-		
+
 		// Get public key for validation
 		return j.GetPublicKeyForValidation(keyID)
 	})
-	
+
 	if err != nil {
 		return nil, fmt.Errorf("failed to validate token: %w", err)
 	}
-	
+
 	return token, nil
 }
 
@@ -463,7 +577,7 @@ func (j *JWKSService) GetPublicKeyForValidation(keyID string) (interface{}, erro
 	if !exists {
 		return nil, fmt.Errorf("unknown key ID: %s", keyID)
 	}
-	
+
 	return publicKey, nil
 }
 

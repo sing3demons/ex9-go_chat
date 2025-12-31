@@ -48,18 +48,10 @@ func main() {
 		cacheService = cacheMemory.NewCacheService()
 	}
 
-	// Initialize JWKS service with cache
-	jwksService := jwt.NewJWKSServiceWithCache(cacheService)
-
-	// Initialize token service
-	tokenService := jwt.NewTokenService(
-		jwksService,
-		time.Duration(cfg.JWT.AccessTokenExpiry)*time.Minute,
-		time.Duration(cfg.JWT.RefreshTokenExpiry)*time.Hour)
 	// Initialize MongoDB database connection
 	var db *repoMongoDB.Database
 	var err error
-	
+
 	if cfg.Database.MongoURI != "" {
 		log.Println("Connecting to MongoDB...")
 		db, err = repoMongoDB.NewDatabase(cfg.Database.MongoURI, cfg.Database.DatabaseName)
@@ -77,18 +69,29 @@ func main() {
 	var userRepo repository.UserRepository
 	var roomRepo repository.RoomRepository
 	var messageRepo repository.MessageRepository
-	
+	var signingKeyRepo repository.ISigningKeyRepository
+
 	if db != nil {
 		log.Println("Using MongoDB repositories")
 		userRepo = repoMongoDB.NewUserRepository(db)
 		roomRepo = repoMongoDB.NewRoomRepository(db)
 		messageRepo = repoMongoDB.NewMessageRepository(db)
+		signingKeyRepo = repoMongoDB.NewSigningKeyRepository(db)
 	} else {
 		log.Println("Using memory repositories")
 		userRepo = repoMemory.NewUserRepository()
 		roomRepo = repoMemory.NewRoomRepository()
 		messageRepo = repoMemory.NewMessageRepository()
 	}
+
+	// Initialize JWKS service with cache
+	jwksService := jwt.NewJWKSServices(signingKeyRepo, cacheService)
+
+	// Initialize token service
+	tokenService := jwt.NewTokenService(
+		jwksService,
+		time.Duration(cfg.JWT.AccessTokenExpiry)*time.Minute,
+		time.Duration(cfg.JWT.RefreshTokenExpiry)*time.Hour)
 
 	// Initialize services
 	authService := service.NewAuthService(userRepo, cacheService, tokenService)

@@ -39,5 +39,12 @@ type MessageRepository interface {
 	Delete(ctx context.Context, id string) error
 }
 
+type ISigningKeyRepository interface {
+	Find() ([]domain.SigningKey, error)
+	LoadActiveKeyByAlgorithm() ([]domain.SigningKey, error)
+	DeactivateKeyByKID(kid string) error
+	CleanupOldInactiveKeys(olderThan time.Duration) error
+}
+
 // Cache interface - use the cache package interface
 type CacheService = cache.CacheService
